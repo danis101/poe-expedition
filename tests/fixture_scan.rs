@@ -45,3 +45,18 @@ fn wrong_scale_finds_nothing() {
     let img = image::open(FIXTURE).unwrap().to_luma8();
     assert!(detected(&img, 2160).is_empty());
 }
+
+/// Pełnoekranowy screen 21:9 (przeskalowany do 2000x844), przycięty tak, jak przytnie go aplikacja
+/// przy kursorze na ikonie statku i domyślnym obszarze skanu. Tooltip z 2 rumorami i pustym wierszem.
+#[test]
+fn detects_rumors_ultrawide_scan_area() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/uncharted_waters_ultrawide_844p.png"
+    );
+    let img = image::open(path).unwrap().to_luma8();
+    assert_eq!(
+        detected(&img, 844),
+        BTreeSet::from(["Endless Cliffs", "Reflective Waters"])
+    );
+}

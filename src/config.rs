@@ -23,11 +23,13 @@ pub struct ScanArea {
 
 impl Default for ScanArea {
     fn default() -> Self {
+        // Tooltip „Uncharted Waters” jest NAD ikoną statku (wiersze rumorów ok. 260–375 px wyżej
+        // przy 1440p), więc obszar przesuwamy w górę: od 650 px nad kursorem do 150 px pod nim.
         Self {
             width: 1000,
             height: 800,
             offset_x: 0,
-            offset_y: 0,
+            offset_y: -250,
         }
     }
 }
@@ -116,5 +118,9 @@ mod tests {
         assert_eq!(cfg.priority, Kind::Boss);
         assert_eq!(cfg.hotkey_reset, "F12");
         assert_eq!(cfg.area, ScanArea::default());
+        assert!(
+            ScanArea::default().offset_y < 0,
+            "obszar musi być przesunięty nad kursor"
+        );
     }
 }
