@@ -75,6 +75,15 @@ Every rumour has a score (1–6) in [`assets/rumors_db.json`](assets/rumors_db.j
 | C  | 2+ rumours, avg ≥ 1.8 |
 | D  | everything else |
 
+## TODO / help wanted
+
+- [ ] **Missing rumour: "Crazed Chieftain..."** (The Jade Isles, boss Manoki). It is listed on [poe2db](https://poe2db.tw/us/Island_Rumours) but not in the database yet, so the tool cannot detect it.
+  **If you come across it, please [open an issue](https://github.com/danis101/poe-expedition/issues/new) with a screenshot** of the *Uncharted Waters* tooltip showing it. A full-screen screenshot is best, ideally at 1440p, and tell us your resolution and in-game UI scale. The template is cut from that screenshot.
+
+### Why screenshots and not OCR?
+
+Detection uses **template matching**: every rumour is compared against a small image of its text cut from a real in-game screenshot. The 1.x versions also tried OCR (EasyOCR), but it kept misreading the handwritten tooltip font. It also turned a small helper into a heavy bundle of ML libraries. Template matching is fast (about 50 ms per scan), reliable on this font and has no extra dependencies. The cost is that each rumour needs one real screenshot of its text, so new rumours require a screenshot.
+
 ## Adding or changing rumours
 
 1. Add an entry to [`assets/rumors_db.json`](assets/rumors_db.json):
