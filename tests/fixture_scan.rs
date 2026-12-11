@@ -47,7 +47,8 @@ fn wrong_scale_finds_nothing() {
 }
 
 /// Pełnoekranowy screen 21:9 (przeskalowany do 2000x844), przycięty tak, jak przytnie go aplikacja
-/// przy kursorze na ikonie statku i domyślnym obszarze skanu. Tooltip z 2 rumorami i pustym wierszem.
+/// przy kursorze na ikonie statku i domyślnym obszarze skanu (wokół kursora, przy krawędzi
+/// przesunięty do środka ekranu). Tooltip z 2 rumorami i pustym wierszem.
 #[test]
 fn detects_rumors_ultrawide_scan_area() {
     let path = concat!(

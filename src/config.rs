@@ -23,13 +23,14 @@ pub struct ScanArea {
 
 impl Default for ScanArea {
     fn default() -> Self {
-        // Tooltip „Uncharted Waters” jest NAD ikoną statku (wiersze rumorów ok. 260–375 px wyżej
-        // przy 1440p), więc obszar przesuwamy w górę: od 650 px nad kursorem do 150 px pod nim.
+        // Tooltip „Uncharted Waters” zwykle jest nad ikoną statku, ale przy krawędzi ekranu
+        // gra stawia go pod nią albo z boku – skanujemy więc we wszystkich kierunkach:
+        // ±800 px w poziomie i ±700 px w pionie (przy 1440p). Skan trwa ok. 0,2 s.
         Self {
-            width: 1000,
-            height: 800,
+            width: 1600,
+            height: 1400,
             offset_x: 0,
-            offset_y: -250,
+            offset_y: 0,
         }
     }
 }
@@ -118,9 +119,5 @@ mod tests {
         assert_eq!(cfg.priority, Kind::Boss);
         assert_eq!(cfg.hotkey_reset, "F12");
         assert_eq!(cfg.area, ScanArea::default());
-        assert!(
-            ScanArea::default().offset_y < 0,
-            "obszar musi być przesunięty nad kursor"
-        );
     }
 }

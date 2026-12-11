@@ -18,7 +18,7 @@ pub const DEFAULT_THRESHOLD: f32 = 0.68;
 /// Ilu kandydatów z etapu zgrubnego sprawdzamy w pełnej rozdzielczości.
 const COARSE_CANDIDATES: usize = 5;
 /// Docelowa minimalna wysokość template'u na etapie zgrubnym (px).
-const COARSE_MIN_HEIGHT: u32 = 12;
+const COARSE_MIN_HEIGHT: u32 = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Detection {

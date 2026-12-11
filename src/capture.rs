@@ -98,6 +98,21 @@ fn monitor_rect(m: &Monitor) -> Result<(i32, i32, u32, u32), CaptureError> {
     ))
 }
 
+/// Prostokąt wycinka (left, top, w, h) w pikselach zrzutu monitora `img` dla kursora w punkcie `at`.
+/// Wymiary obszaru są w px przy 1440p i skalują się z wysokością monitora. Przy krawędzi ekranu
+/// obszar jest przesuwany do środka, żeby zawsze miał pełny rozmiar.
+pub fn crop_rect(at: (i32, i32), img: (u32, u32), area: Area) -> (u32, u32, u32, u32) {
+    let (iw, ih) = img;
+    let k = ih as f32 / crate::BASE_HEIGHT;
+    let w = ((area.width as f32 * k) as u32).clamp(1, iw);
+    let h = ((area.height as f32 * k) as u32).clamp(1, ih);
+    let px = at.0 + (area.offset_x as f32 * k) as i32;
+    let py = at.1 + (area.offset_y as f32 * k) as i32;
+    let left = (px - w as i32 / 2).clamp(0, (iw - w) as i32) as u32;
+    let top = (py - h as i32 / 2).clamp(0, (ih - h) as i32) as u32;
+    (left, top, w, h)
+}
+
 /// Przechwytuje obszar `area` wokół kursora (albo cały monitor główny, gdy kursor nieznany).
 pub fn capture_around_cursor(area: Area) -> Result<Capture, CaptureError> {
     let monitors = Monitor::all().map_err(err)?;
@@ -128,20 +143,17 @@ pub fn capture_around_cursor(area: Area) -> Result<Capture, CaptureError> {
     let (iw, ih) = full.dimensions();
     let sx = iw as f32 / mw as f32;
     let sy = ih as f32 / mh as f32;
-    let gray = imageops::grayscale(&full);
-
     let image = match cursor {
         Some((cx, cy)) => {
-            let k = ih as f32 / crate::BASE_HEIGHT;
-            let w = ((area.width as f32 * k) as u32).clamp(1, iw);
-            let h = ((area.height as f32 * k) as u32).clamp(1, ih);
-            let px = ((cx - mx) as f32 * sx) as i32 + (area.offset_x as f32 * k) as i32;
-            let py = ((cy - my) as f32 * sy) as i32 + (area.offset_y as f32 * k) as i32;
-            let left = (px - w as i32 / 2).clamp(0, (iw - w) as i32) as u32;
-            let top = (py - h as i32 / 2).clamp(0, (ih - h) as i32) as u32;
-            imageops::crop_imm(&gray, left, top, w, h).to_image()
+            let at = (
+                ((cx - mx) as f32 * sx) as i32,
+                ((cy - my) as f32 * sy) as i32,
+            );
+            let (left, top, w, h) = crop_rect(at, (iw, ih), area);
+            // Najpierw wycinek, potem szarość – nie przeliczamy całego monitora
+            imageops::grayscale(&imageops::crop_imm(&full, left, top, w, h).to_image())
         }
-        None => gray,
+        None => imageops::grayscale(&full),
     };
 
     Ok(Capture {
@@ -150,4 +162,72 @@ pub fn capture_around_cursor(area: Area) -> Result<Capture, CaptureError> {
         cursor,
         monitor_rect: (mx, my, mw, mh),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prostokąt tooltipa „Uncharted Waters” względem kursora na ikonie statku, w px przy 1440p:
+    /// ok. 470 x 560 (tytuł ... „Consumes”). Gra stawia go nad kursorem, a gdy brak miejsca –
+    /// pod nim albo z boku.
+    const TIP_W: i32 = 470;
+    const TIP_H: i32 = 560;
+
+    fn contains(outer: (u32, u32, u32, u32), inner: (i32, i32, i32, i32)) -> bool {
+        let (l, t, w, h) = (
+            outer.0 as i32,
+            outer.1 as i32,
+            outer.2 as i32,
+            outer.3 as i32,
+        );
+        inner.0 >= l && inner.1 >= t && inner.0 + inner.2 <= l + w && inner.1 + inner.3 <= t + h
+    }
+
+    #[test]
+    fn default_area_covers_tooltip_on_every_side() {
+        let area = Area::default();
+        for (iw, ih) in [(2560u32, 1440u32), (3440, 1440), (1920, 1080), (3840, 2160)] {
+            let k = ih as f32 / crate::BASE_HEIGHT;
+            let s = |v: i32| (v as f32 * k) as i32;
+            // kursor: środek ekranu i okolice wszystkich krawędzi
+            let cursors = [
+                (iw as i32 / 2, ih as i32 / 2),
+                (s(60), ih as i32 / 2),
+                (iw as i32 - s(60), ih as i32 / 2),
+                (iw as i32 / 2, s(60)),
+                (iw as i32 / 2, ih as i32 - s(60)),
+            ];
+            for (cx, cy) in cursors {
+                let rect = crop_rect((cx, cy), (iw, ih), area);
+                let (tw, th, gap) = (s(TIP_W), s(TIP_H), s(30));
+                // położenia tooltipa: nad, pod, z lewej, z prawej
+                let tips = [
+                    (cx - tw / 2, cy - gap - th),
+                    (cx - tw / 2, cy + gap),
+                    (cx - gap - tw, cy - th / 2),
+                    (cx + gap, cy - th / 2),
+                ];
+                for (tx, ty) in tips {
+                    // gra nie pokaże tooltipa poza ekranem – takie położenia pomijamy
+                    if tx < 0 || ty < 0 || tx + tw > iw as i32 || ty + th > ih as i32 {
+                        continue;
+                    }
+                    assert!(
+                        contains(rect, (tx, ty, tw, th)),
+                        "ekran {iw}x{ih}, kursor ({cx},{cy}), tooltip ({tx},{ty}) poza obszarem {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn area_is_clamped_inside_the_screen() {
+        let r = crop_rect((5, 5), (1920, 1080), Area::default());
+        assert_eq!((r.0, r.1), (0, 0));
+        let r = crop_rect((1915, 1075), (1920, 1080), Area::default());
+        assert_eq!(r.0 + r.2, 1920);
+        assert_eq!(r.1 + r.3, 1080);
+    }
 }
