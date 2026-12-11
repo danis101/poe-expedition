@@ -1,4 +1,28 @@
+# --- DPI AWARENESS: MUSI być PIERWSZE, przed importem czegokolwiek innego ---
+# Tryb DPI procesu można ustawić tylko raz. Jeśli zrobi to wcześniej jakiś import
+# (np. ui / customtkinter / mss), zostanie gorszy tryb i przy dwóch monitorach
+# z różnym skalowaniem Windows współrzędne kursora i zrzutu ekranu się rozjadą.
 import ctypes
+
+def _enable_per_monitor_dpi():
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (Windows 10 1703+)
+        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE (8.1+)
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+_enable_per_monitor_dpi()
+
 import customtkinter as ctk
 from tkinter import messagebox
 import os
@@ -7,18 +31,6 @@ import logbook_core
 from ui import LogbookScannerGUI
 import json
 import l10n
-
-# DPI Awareness
-try:
-    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-except Exception:
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
 
 
 import platform

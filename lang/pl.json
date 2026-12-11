@@ -39,7 +39,7 @@
   "calibration_detected": "✅ Wykryto: {items}",
   "calibration_not_detected": "❌ Brak dopasowań – spróbuj zmienić skalę.",
   "calibration_save_ok": "Zapisano",
-  "calibration_save_msg": "Nowa bazowa rozdzielczość: {w}x{h}",
+  "calibration_save_msg": "Zapisany mnożnik skali: {scale}",
   "error_invalid_number": "Wprowadź poprawne liczby.",
   "error_capture_failed": "Nie udało się przechwycić obrazu.",
   "error_scan_failed": "Błąd skanowania",

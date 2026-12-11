@@ -39,7 +39,7 @@
   "calibration_detected": "✅ Detected: {items}",
   "calibration_not_detected": "❌ No matches – try changing scale.",
   "calibration_save_ok": "Saved",
-  "calibration_save_msg": "New base resolution: {w}x{h}",
+  "calibration_save_msg": "Saved scale multiplier: {scale}",
   "error_invalid_number": "Enter valid numbers.",
   "error_capture_failed": "Failed to capture image.",
   "error_scan_failed": "Scan error",

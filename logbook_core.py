@@ -13,87 +13,31 @@ DB_FILE = "rumors_db.json"
 RUMORS_DB = {}
 DB_LOADED = False
 
-# ---------- KONFIGURACJA BAZOWEJ ROZDZIELCZOŚCI ----------
-BASE_W = 2560
+# ---------- SKALOWANIE ----------
+# Template'y i wymiary obszaru skanu są wycięte/podane dla ekranu o wysokości 1440 px.
+# UI w PoE skaluje się z WYSOKOŚCIĄ ekranu (szerokość nie ma znaczenia: 16:9, 21:9, 16:10...),
+# więc skala automatyczna = wysokość monitora / 1440.
 BASE_H = 1440
 
-# Cache przeskalowanych template'ów
+# Ręczna korekta z kalibratora (np. pod suwak skali UI w grze). 1.0 = brak korekty.
+# To MNOŻNIK skali automatycznej, więc działa na każdej rozdzielczości i każdym monitorze.
+SCALE_MULTIPLIER = 1.0
+
+# Wysokość monitora z ostatniego zrzutu – potrzebna, gdy skanujemy wcześniej zrobiony obraz
+# (podgląd w kalibratorze), żeby liczyć skalę dla monitora, z którego obraz pochodzi.
+_last_capture_mon_h = None
+
+# Cache przeskalowanych template'ów: {(plik, skala): obraz}
 _template_cache = {}
-_last_scale = None
 
-# ---------- STRUKTURY I POMOCNIKI WINAPI DLA FIZYCZNYCH MONITORÓW ----------
-class POINTL(ctypes.Structure):
-    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
 
-class DEVMODEW(ctypes.Structure):
-    _fields_ = [
-        ("dmDeviceName", wintypes.WCHAR * 32),
-        ("dmSpecVersion", wintypes.WORD),
-        ("dmDriverVersion", wintypes.WORD),
-        ("dmSize", wintypes.WORD),
-        ("dmDriverExtra", wintypes.WORD),
-        ("dmFields", wintypes.DWORD),
-        ("dmPosition", POINTL),
-        ("dmDisplayOrientation", wintypes.DWORD),
-        ("dmDisplayFixedOutput", wintypes.DWORD),
-        ("dmColor", wintypes.SHORT),
-        ("dmDuplex", wintypes.SHORT),
-        ("dmYResolution", wintypes.SHORT),
-        ("dmTTOption", wintypes.SHORT),
-        ("dmCollate", wintypes.SHORT),
-        ("dmFormName", wintypes.WCHAR * 32),
-        ("dmLogPixels", wintypes.WORD),
-        ("dmBitsPerPel", wintypes.DWORD),
-        ("dmPelsWidth", wintypes.DWORD),
-        ("dmPelsHeight", wintypes.DWORD),
-        ("dmDisplayFlags", wintypes.DWORD),
-        ("dmDisplayFrequency", wintypes.DWORD),
-        ("dmICMMethod", wintypes.DWORD),
-        ("dmICMIntent", wintypes.DWORD),
-        ("dmMediaType", wintypes.DWORD),
-        ("dmDitherType", wintypes.DWORD),
-        ("dmReserved1", wintypes.DWORD),
-        ("dmReserved2", wintypes.DWORD),
-        ("dmPanningWidth", wintypes.DWORD),
-        ("dmPanningHeight", wintypes.DWORD),
-    ]
-
-class MONITORINFOEXW(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", wintypes.RECT),
-        ("rcWork", wintypes.RECT),
-        ("dwFlags", wintypes.DWORD),
-        ("szDevice", wintypes.WCHAR * 32)
-    ]
-
-def _get_physical_monitors():
-    """Zwraca listę monitorów z mapowaniem ich współrzędnych logicznych na fizyczne."""
-    user32 = ctypes.windll.user32
-    monitors = []
-
-    def callback(hmonitor, hdc, lprect, lparam):
-        mi = MONITORINFOEXW()
-        mi.cbSize = ctypes.sizeof(MONITORINFOEXW)
-        if user32.GetMonitorInfoW(hmonitor, ctypes.byref(mi)):
-            dm = DEVMODEW()
-            dm.dmSize = ctypes.sizeof(DEVMODEW)
-            if user32.EnumDisplaySettingsW(mi.szDevice, -1, ctypes.byref(dm)):
-                monitors.append({
-                    "log_left": mi.rcMonitor.left,
-                    "log_top": mi.rcMonitor.top,
-                    "log_width": mi.rcMonitor.right - mi.rcMonitor.left,
-                    "log_height": mi.rcMonitor.bottom - mi.rcMonitor.top,
-                    "phys_left": dm.dmPosition.x,
-                    "phys_top": dm.dmPosition.y,
-                    "phys_width": dm.dmPelsWidth,
-                    "phys_height": dm.dmPelsHeight
-                })
-        return True
-
-    MonitorEnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
-    user32.EnumDisplayMonitors(None, None, MonitorEnumProc(callback), 0)
-    return monitors
+def set_scale_multiplier(value):
+    global SCALE_MULTIPLIER
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        value = 1.0
+    SCALE_MULTIPLIER = value if value > 0 else 1.0
 
 
 def load_rumors_database():
@@ -142,198 +86,162 @@ def get_tier_label(avg_score):
     if avg_score >= 1.4: return "C 📉"
     return "D 💀"
 
-def get_dpi_scale():
-    """Zwraca współczynnik skali DPI systemu (np. 1.25 dla 125%)."""
+
+# ---------- MONITORY I PRZECHWYTYWANIE ----------
+# WAŻNE: proces musi być "Per-Monitor DPI Aware v2" (ustawiane na samym początku scanner.pyw).
+# Wtedy GetCursorPos oraz monitory z mss są w pikselach FIZYCZNYCH na wszystkich monitorach,
+# także przy różnym skalowaniu Windows na każdym z nich – nie trzeba nic przeliczać ręcznie.
+
+def get_cursor_pos():
+    point = wintypes.POINT()
+    ctypes.windll.user32.GetCursorPos(ctypes.byref(point))
+    return point.x, point.y
+
+
+def _monitor_at(sct, x, y):
+    """Zwraca monitor mss zawierający punkt (x, y); jeśli żaden – najbliższy."""
+    mons = sct.monitors[1:] or sct.monitors[:1]
+    for mon in mons:
+        if (mon["left"] <= x < mon["left"] + mon["width"] and
+                mon["top"] <= y < mon["top"] + mon["height"]):
+            return mon
+
+    def dist(mon):
+        cx = min(max(x, mon["left"]), mon["left"] + mon["width"] - 1)
+        cy = min(max(y, mon["top"]), mon["top"] + mon["height"] - 1)
+        return (cx - x) ** 2 + (cy - y) ** 2
+    return min(mons, key=dist)
+
+
+def get_dpi_awareness_name():
+    """Diagnostyka: jaki tryb DPI faktycznie ma proces (powinien być PER_MONITOR)."""
     try:
-        hdc = ctypes.windll.user32.GetDC(0)
-        dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
-        ctypes.windll.user32.ReleaseDC(0, hdc)
-        return dpi / 96.0
-    except Exception:
-        return 1.0
+        user32 = ctypes.windll.user32
+        user32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        ctx = user32.GetThreadDpiAwarenessContext()
+        val = user32.GetAwarenessFromDpiAwarenessContext(ctx)
+        return {0: "UNAWARE", 1: "SYSTEM_AWARE", 2: "PER_MONITOR_AWARE"}.get(val, str(val))
+    except Exception as e:
+        return f"unknown ({e})"
+
 
 def get_current_monitor_resolution():
-    """Zwraca rzeczywistą (fizyczną) rozdzielczość (width, height) monitora, na którym znajduje się kursor."""
-    try:
-        point = wintypes.POINT()
-        ctypes.windll.user32.GetCursorPos(ctypes.byref(point))
-        mx, my = point.x, point.y
-
-        phys_mons = _get_physical_monitors()
-        for mon in phys_mons:
-            if (mon["log_left"] <= mx < mon["log_left"] + mon["log_width"] and
-                mon["log_top"] <= my < mon["log_top"] + mon["log_height"]):
-                return mon["phys_width"], mon["phys_height"]
-    except Exception as e:
-        write_log_entry(f"Error getting physical resolution: {e}")
-
-    # Fallback na wypadek błędu API
+    """Fizyczna rozdzielczość (width, height) monitora, na którym jest kursor."""
     with mss.mss() as sct:
-        point = wintypes.POINT()
-        ctypes.windll.user32.GetCursorPos(ctypes.byref(point))
-        mx, my = point.x, point.y
-        for mon in sct.monitors[1:]:
-            if (mon["left"] <= mx < mon["left"] + mon["width"] and
-                mon["top"] <= my < mon["top"] + mon["height"]):
-                return mon["width"], mon["height"]
-        return sct.monitors[0]["width"], sct.monitors[0]["height"]
+        mon = _monitor_at(sct, *get_cursor_pos())
+        return mon["width"], mon["height"]
+
+
+def get_auto_scale(monitor_height):
+    return monitor_height / BASE_H
+
 
 def capture_area_above_mouse(width, height, offset_x, offset_y):
-    """Przechwytuje obszar o podanych wymiarach fizycznych, wyśrodkowany na pozycji kursora."""
+    """
+    Przechwytuje obszar wokół kursora. width/height/offset są podawane w pikselach
+    ekranu 1440p i skalowane do wysokości monitora, na którym jest kursor.
+    """
+    global _last_capture_mon_h
     write_log_entry("")
     write_log_entry("========== CAPTURE ==========")
-    write_log_entry(
-        f"Requested physical: width={width}, height={height}, "
-        f"offset=({offset_x},{offset_y})"
-    )
 
     with mss.mss() as sct:
-        write_log_entry("---- MSS MONITORS (LOGICAL) ----")
-        for i, mon in enumerate(sct.monitors):
-            write_log_entry(
-                f"Monitor {i}: left={mon['left']} top={mon['top']} width={mon['width']} height={mon['height']}"
-            )
+        mx, my = get_cursor_pos()
+        mon = _monitor_at(sct, mx, my)
+        area_scale = get_auto_scale(mon["height"])
 
-        point = wintypes.POINT()
-        ctypes.windll.user32.GetCursorPos(ctypes.byref(point))
-        mx, my = point.x, point.y
-        write_log_entry(f"Cursor (Logical): x={mx} y={my}")
+        for i, m in enumerate(sct.monitors[1:], start=1):
+            write_log_entry(f"Monitor {i}: left={m['left']} top={m['top']} "
+                            f"width={m['width']} height={m['height']}")
+        write_log_entry(f"DPI awareness: {get_dpi_awareness_name()}")
+        write_log_entry(f"Cursor: x={mx} y={my}")
+        write_log_entry(f"Target monitor: {mon}, area_scale={area_scale:.3f}")
 
-        # Znajdź fizyczne parametry właściwego monitora
-        target_mon = None
-        try:
-            phys_mons = _get_physical_monitors()
-            for mon in phys_mons:
-                if (mon["log_left"] <= mx < mon["log_left"] + mon["log_width"] and
-                    mon["log_top"] <= my < mon["log_top"] + mon["log_height"]):
-                    target_mon = mon
-                    break
-        except Exception as e:
-            write_log_entry(f"Failed to get physical monitors: {e}")
+        w = min(max(int(width * area_scale), 1), mon["width"])
+        h = min(max(int(height * area_scale), 1), mon["height"])
+        left = mx - w // 2 + int(offset_x * area_scale)
+        top = my - h // 2 + int(offset_y * area_scale)
+        # Nie wychodzimy poza monitor, na którym jest kursor
+        left = max(mon["left"], min(left, mon["left"] + mon["width"] - w))
+        top = max(mon["top"], min(top, mon["top"] + mon["height"] - h))
 
-        if target_mon:
-            write_log_entry(
-                "Target monitor (Physical mapping): "
-                f"log_left={target_mon['log_left']} log_top={target_mon['log_top']} "
-                f"phys_left={target_mon['phys_left']} phys_top={target_mon['phys_top']} "
-                f"phys_width={target_mon['phys_width']} phys_height={target_mon['phys_height']}"
-            )
-
-            # Przelicz pozycję myszy z logicznej na fizyczną
-            scale_x = target_mon["phys_width"] / target_mon["log_width"]
-            scale_y = target_mon["phys_height"] / target_mon["log_height"]
-            
-            phys_mx = target_mon["phys_left"] + int((mx - target_mon["log_left"]) * scale_x)
-            phys_my = target_mon["phys_top"] + int((my - target_mon["log_top"]) * scale_y)
-            
-            write_log_entry(f"Cursor (Physical calculated): x={phys_mx} y={phys_my}")
-
-            mon_w = target_mon["phys_width"]
-            mon_h = target_mon["phys_height"]
-            mon_left = target_mon["phys_left"]
-            mon_top = target_mon["phys_top"]
-            
-            width = min(width, mon_w)
-            height = min(height, mon_h)
-
-            left = (phys_mx - width // 2) + offset_x
-            top = (phys_my - height // 2) + offset_y
-
-            write_log_entry(f"Before clamp (Physical): left={left} top={top}")
-
-            left = max(mon_left, min(left, mon_left + mon_w - width))
-            top = max(mon_top, min(top, mon_top + mon_h - height))
-
-            write_log_entry(f"After clamp (Physical): left={left} top={top}")
-        else:
-            # Fallback w przypadku awarii WinAPI
-            write_log_entry("CRITICAL FALLBACK: Using logical MSS mapping")
-            mss_mon = sct.monitors[0]
-            for mon in sct.monitors[1:]:
-                if (mon["left"] <= mx < mon["left"] + mon["width"] and
-                    mon["top"] <= my < mon["top"] + mon["height"]):
-                    mss_mon = mon
-                    break
-            mon_w = mss_mon["width"]
-            mon_h = mss_mon["height"]
-            width = min(width, mon_w)
-            height = min(height, mon_h)
-            left = (mx - width // 2) + offset_x
-            top = (my - height // 2) + offset_y
-            left = max(mss_mon["left"], min(left, mss_mon["left"] + mon_w - width))
-            top = max(mss_mon["top"], min(top, mss_mon["top"] + mon_h - height))
-
-        monitor = {
-            "left": left,
-            "top": top,
-            "width": width,
-            "height": height
-        }
-
-        write_log_entry(f"Grab dict sent to MSS: {monitor}")
+        grab = {"left": left, "top": top, "width": w, "height": h}
+        write_log_entry(f"Grab: {grab}")
 
         try:
-            screenshot = sct.grab(monitor)
-            img_rgb = np.array(screenshot)
-            img_rgb = cv2.cvtColor(img_rgb, cv2.COLOR_BGRA2BGR)
-
-            # Zapis debug screena
-            debug = img_rgb.copy()
-            cv2.drawMarker(
-                debug,
-                (width // 2, height // 2),
-                (0, 0, 255),
-                markerType=cv2.MARKER_CROSS,
-                markerSize=40,
-                thickness=2
-            )
-            cv2.imwrite("capture_debug.png", debug)
-
-            write_log_entry(f"Captured image: {img_rgb.shape[1]}x{img_rgb.shape[0]}")
-            return img_rgb
-
+            img_rgb = cv2.cvtColor(np.array(sct.grab(grab)), cv2.COLOR_BGRA2BGR)
         except Exception as e:
             write_log_entry(f"Capture ERROR: {e}")
             print(e)
             return None
 
-def scan_above_mouse(templates_dir="templates", threshold=0.68, width=500, height=500,
-                     offset_x=0, offset_y=0, save_debug=False, force_scale=None, img_rgb=None):
-    global _template_cache, _last_scale
+    _last_capture_mon_h = mon["height"]
 
+    debug = img_rgb.copy()
+    cv2.drawMarker(debug, (mx - left, my - top), (0, 0, 255),
+                   markerType=cv2.MARKER_CROSS, markerSize=40, thickness=2)
+    cv2.imwrite("capture_debug.png", debug)
+
+    write_log_entry(f"Captured image: {img_rgb.shape[1]}x{img_rgb.shape[0]}")
+    return img_rgb
+
+
+def _get_scaled_template(template_path, scale):
+    key = (template_path, scale)
+    if key not in _template_cache:
+        template = cv2.imread(template_path, 0)
+        if template is None:
+            _template_cache[key] = None
+        else:
+            new_w = max(int(template.shape[1] * scale), 1)
+            new_h = max(int(template.shape[0] * scale), 1)
+            interp = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
+            _template_cache[key] = cv2.resize(template, (new_w, new_h), interpolation=interp)
+    return _template_cache[key]
+
+
+def scan_above_mouse(templates_dir="templates", threshold=0.68, width=500, height=500,
+                     offset_x=0, offset_y=0, save_debug=False, scale_multiplier=None, img_rgb=None):
+    """
+    scale_multiplier – korekta skali (None = użyj zapisanej SCALE_MULTIPLIER).
+    img_rgb – gotowy obraz (np. podgląd w kalibratorze); skala liczona dla monitora,
+              z którego pochodził ostatni zrzut.
+    """
     if not DB_LOADED:
         write_log_entry("Baza danych nie jest załadowana – skanowanie przerwane")
         return []
 
     if img_rgb is None:
         img_rgb = capture_area_above_mouse(width, height, offset_x, offset_y)
-        if img_rgb is None: return []
+        if img_rgb is None:
+            return []
 
     img_gray = cv2.cvtColor(img_rgb, cv2.COLOR_BGR2GRAY)
     img_gray = cv2.GaussianBlur(img_gray, (3, 3), 0)
 
-    # Obliczamy skalę na podstawie rzeczywistej rozdzielczości fizycznej monitora
-    if force_scale is not None:
-        scale = force_scale
-    else:
-        curr_w, curr_h = get_current_monitor_resolution()
-        scale = round(min(curr_w / BASE_W, curr_h / BASE_H), 3)
+    mon_h = _last_capture_mon_h
+    if mon_h is None:
+        mon_h = get_current_monitor_resolution()[1]
+    if scale_multiplier is None:
+        scale_multiplier = SCALE_MULTIPLIER
+    scale = round(get_auto_scale(mon_h) * scale_multiplier, 3)
+    write_log_entry(f"Scan: monitor_h={mon_h}, multiplier={scale_multiplier:.3f}, scale={scale}")
 
     wykryte = []
     template_files = [f for f in os.listdir(templates_dir) if f.lower().endswith(('.png', '.jpg', '.jpeg'))]
 
     for template_file in template_files:
-        template_path = os.path.join(templates_dir, template_file)
-        template = cv2.imread(template_path, 0)
-        if template is None: continue
-        
-        new_w = int(template.shape[1] * scale)
-        new_h = int(template.shape[0] * scale)
-        template_scaled = cv2.resize(template, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        template_scaled = _get_scaled_template(os.path.join(templates_dir, template_file), scale)
+        if template_scaled is None:
+            continue
+        th, tw = template_scaled.shape[:2]
+        if th > img_gray.shape[0] or tw > img_gray.shape[1]:
+            continue
 
         res = cv2.matchTemplate(img_gray, template_scaled, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, _ = cv2.minMaxLoc(res)
-        
+
         if max_val >= threshold:
             wykryte.append(os.path.splitext(template_file)[0])
             write_log_entry(f"  ✅ WYKRYTO: {template_file} (max_val={max_val:.3f}, scale={scale})")

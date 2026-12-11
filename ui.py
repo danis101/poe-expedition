@@ -16,11 +16,8 @@ from tiering import get_tier_label
 import l10n
 from l10n import _
 
-# --- DPI AWARENESS ---
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(1)
-except Exception:
-    pass
+# DPI awareness (Per-Monitor v2) jest ustawiane na samym początku scanner.pyw.
+# NIE ustawiaj go tutaj – tryb DPI można ustawić tylko raz na proces.
 
 VERSION = "1.0.7"
 GITHUB_REPO = "danis101/poe-expedition"
@@ -73,16 +70,12 @@ class LogbookScannerGUI:
         self.scan_offset_y = 0
         self.log_enabled = True
 
-        self.base_w = 2560
-        self.base_h = 1440
-
-        # --- NOWE: zapamiętana skala z kalibratora ---
-        self.force_scale = None
+        # Ręczna korekta skali z kalibratora – mnożnik skali automatycznej (1.0 = brak korekty)
+        self.scale_multiplier = 1.0
 
         self.load_config()
         logbook_core.set_log_enabled(self.log_enabled)
-        logbook_core.BASE_W = self.base_w
-        logbook_core.BASE_H = self.base_h
+        logbook_core.set_scale_multiplier(self.scale_multiplier)
 
         if not logbook_core.DB_LOADED:
             logbook_core.load_rumors_database()
@@ -125,11 +118,11 @@ class LogbookScannerGUI:
                     self.scan_h = data.get("scan_h", self.scan_h)
                     self.scan_offset_x = data.get("scan_offset_x", self.scan_offset_x)
                     self.scan_offset_y = data.get("scan_offset_y", self.scan_offset_y)
-                    self.base_w = data.get("base_screen_width", self.base_w)
-                    self.base_h = data.get("base_screen_height", self.base_h)
-
-                    # Wczytaj zapamiętaną skalę
-                    self.force_scale = data.get("force_scale", None)
+                    # Stare pola (base_screen_width/height, force_scale) są celowo ignorowane:
+                    # tamta kalibracja zwykle kompensowała błąd DPI, po jego poprawce byłaby błędna.
+                    self.scale_multiplier = data.get("scale_multiplier", 1.0) or 1.0
+                    if not isinstance(self.scale_multiplier, (int, float)) or self.scale_multiplier <= 0:
+                        self.scale_multiplier = 1.0
 
                     preset_data = self.presets.get(self.current_preset)
                     if preset_data is not None:
@@ -153,9 +146,7 @@ class LogbookScannerGUI:
             "scan_h": self.scan_h,
             "scan_offset_x": self.scan_offset_x,
             "scan_offset_y": self.scan_offset_y,
-            "base_screen_width": self.base_w,
-            "base_screen_height": self.base_h,
-            "force_scale": self.force_scale   # <--- zapisujemy
+            "scale_multiplier": self.scale_multiplier
         }
         try:
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
@@ -394,9 +385,9 @@ class LogbookScannerGUI:
         self.scale_label = ctk.CTkLabel(scale_frame, text="1.00")
         self.scale_label.pack(side="left", padx=5)
 
-        # Ustawiamy domyślną skalę 1.0, ponieważ DPI jest obsługiwane w logbook_core
-        self.scale_slider.set(1.0)
-        self.scale_label.configure(text="1.00")
+        # Suwak = mnożnik skali automatycznej (wysokość monitora / 1440). Startujemy od zapisanego.
+        self.scale_slider.set(self.scale_multiplier)
+        self.scale_label.configure(text=f"{self.scale_multiplier:.2f}")
 
         btn_save_scale = ctk.CTkButton(scale_frame, text=_("calibration_save_preset"), width=120, command=self.save_scale_preset)
         btn_save_scale.pack(side="right", padx=5)
@@ -458,27 +449,19 @@ class LogbookScannerGUI:
     def on_scale_change(self, val):
         self.scale_label.configure(text=f"{val:.2f}")
         if self.last_captured_img is not None:
-            self.run_calibration_scan(force_scale=float(val), use_existing_img=True)
+            self.run_calibration_scan(scale_multiplier=float(val), use_existing_img=True)
 
     def save_scale_preset(self):
-        curr_w, curr_h = logbook_core.get_current_monitor_resolution()
-        scale = self.scale_slider.get()
-        if scale <= 0:
+        multiplier = round(float(self.scale_slider.get()), 3)
+        if multiplier <= 0:
             return
-        new_base_w = int(curr_w / scale)
-        new_base_h = int(curr_h / scale)
-        self.base_w = new_base_w
-        self.base_h = new_base_h
-        logbook_core.BASE_W = new_base_w
-        logbook_core.BASE_H = new_base_h
-
-        # --- ZAPAMIĘTUJ SKALĘ ---
-        self.force_scale = float(scale)
+        self.scale_multiplier = multiplier
+        logbook_core.set_scale_multiplier(multiplier)
 
         self.save_config()
         if self.last_captured_img is not None:
-            self.run_calibration_scan(force_scale=scale, use_existing_img=True)
-        messagebox.showinfo(_("calibration_save_ok"), _("calibration_save_msg", w=new_base_w, h=new_base_h), parent=self.root)
+            self.run_calibration_scan(scale_multiplier=multiplier, use_existing_img=True)
+        messagebox.showinfo(_("calibration_save_ok"), _("calibration_save_msg", scale=f"{multiplier:.2f}"), parent=self.root)
 
     def capture_calibration_image(self):
         if self.current_preset == "Własne (Custom)":
@@ -502,7 +485,7 @@ class LogbookScannerGUI:
         self.last_captured_img = img
         self.run_calibration_scan(use_existing_img=True)
 
-    def run_calibration_scan(self, force_scale=None, use_existing_img=False):
+    def run_calibration_scan(self, scale_multiplier=None, use_existing_img=False):
         if use_existing_img and self.last_captured_img is None:
             return
 
@@ -511,15 +494,15 @@ class LogbookScannerGUI:
             return
 
         img = self.last_captured_img
-        if force_scale is None:
-            force_scale = self.scale_slider.get()
+        if scale_multiplier is None:
+            scale_multiplier = self.scale_slider.get()
 
         try:
             wykryte = logbook_core.scan_above_mouse(
                 width=self.scan_w, height=self.scan_h,
                 offset_x=self.scan_offset_x, offset_y=self.scan_offset_y,
                 save_debug=False,
-                force_scale=force_scale,
+                scale_multiplier=scale_multiplier,
                 img_rgb=img
             )
         except Exception as e:
@@ -625,8 +608,7 @@ class LogbookScannerGUI:
         wykryte = logbook_core.scan_above_mouse(
             width=self.scan_w, height=self.scan_h,
             offset_x=self.scan_offset_x, offset_y=self.scan_offset_y,
-            save_debug=False,
-            force_scale=self.force_scale
+            save_debug=False
         )
 
         nowe_dodane = False
