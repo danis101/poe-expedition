@@ -31,6 +31,7 @@ Use the tray icon to open the main window (rumour pool, settings, calibration) o
 
 - **Fast template matching**: about 0.1–0.2 s per scan, no OCR and no GPU needed.
 - **Resolution independent**: the scale follows your screen height (1080p, 1440p, 4K, ultrawide). It is designed for multi-monitor setups, including different Windows scaling per monitor.
+- **Editable ratings**: in the **Rumours** tab you can change each rumour's score (the tier follows), type and description. Your changes are kept in your settings and survive updates. Each rumour has its own reset button.
 - **Priority mode**: maps, unique islands or bosses score ×1.5, depending on what you farm.
 - **Simple / detailed view**.
 - **Configurable global hotkeys**: you can use combinations such as `ctrl+shift+KeyS`.

@@ -4,9 +4,11 @@
 
 use std::path::PathBuf;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::db::Kind;
+use crate::db::{Kind, RumorOverride};
 use crate::i18n::Lang;
 
 const APP_DIR: &str = "poe-logbook-accumulator";
@@ -48,6 +50,8 @@ pub struct Config {
     pub simple_view: bool,
     /// Sprawdzanie nowych wersji na GitHubie przy starcie.
     pub check_updates: bool,
+    /// Własne oceny/typy/opisy rumorów (zmiany względem wbudowanej bazy).
+    pub rumor_overrides: BTreeMap<String, RumorOverride>,
 }
 
 impl Default for Config {
@@ -61,6 +65,7 @@ impl Default for Config {
             area: ScanArea::default(),
             simple_view: false,
             check_updates: true,
+            rumor_overrides: BTreeMap::new(),
         }
     }
 }

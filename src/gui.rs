@@ -18,7 +18,7 @@ use image::GrayImage;
 
 use crate::capture;
 use crate::config::Config;
-use crate::db::{Database, Kind};
+use crate::db::{Database, Kind, RumorOverride};
 use crate::eval;
 use crate::hotkeys::{self, Action, Hotkeys};
 use crate::i18n::{tr, Lang, T};
@@ -60,6 +60,7 @@ enum Msg {
 enum View {
     Main,
     Settings,
+    Rumors,
 }
 
 enum Status {
@@ -83,7 +84,12 @@ struct Overlay {
 }
 
 pub struct App {
+    /// Wbudowana baza (wzorzec do „przywróć” i do liczenia zmian).
+    base_db: Arc<Database>,
+    /// Baza z naniesionymi zmianami użytkownika – ta służy do oceny.
     db: Arc<Database>,
+    /// Zmiany w rumorach czekają na zapis (zapisujemy po puszczeniu myszy, nie co klatkę).
+    rumors_dirty: bool,
     cfg: Config,
     pool: BTreeSet<String>,
     status: Status,
@@ -145,9 +151,12 @@ impl App {
             spawn_update_checker(update_tx, cc.egui_ctx.clone());
         }
 
+        let base_db = Database::embedded();
         let test_mode = std::env::var_os(TEST_IMAGE_ENV).is_some();
         let mut app = Self {
-            db: Arc::new(Database::embedded()),
+            db: Arc::new(base_db.with_overrides(&cfg.rumor_overrides)),
+            base_db: Arc::new(base_db),
+            rumors_dirty: false,
             calib_multiplier: cfg.scale_multiplier,
             // Okno główne od razu: przy pierwszym uruchomieniu albo gdy nie ma traya
             main_open: first_run || tray.is_none() || std::env::var_os(TEST_MAIN_ENV).is_some(),
@@ -180,8 +189,10 @@ impl App {
         };
         if test_mode {
             app.start_scan(&cc.egui_ctx);
-            if std::env::var("POE_LOGBOOK_TEST_VIEW").as_deref() == Ok("settings") {
-                app.view = View::Settings;
+            match std::env::var("POE_LOGBOOK_TEST_VIEW").as_deref() {
+                Ok("settings") => app.view = View::Settings,
+                Ok("rumors") => app.view = View::Rumors,
+                _ => {}
             }
         }
         app
@@ -571,31 +582,137 @@ impl App {
         ui.horizontal(|ui| {
             ui.heading("Logbook Accumulator");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = match self.view {
-                    View::Main => self.t(T::Settings),
-                    View::Settings => self.t(T::Back),
-                };
-                if ui.button(label).clicked() {
-                    self.view = if self.view == View::Main {
-                        View::Settings
-                    } else {
-                        View::Main
-                    };
-                    self.recording = None;
+                if self.view != View::Main {
+                    if ui.button(self.t(T::Back)).clicked() {
+                        self.view = View::Main;
+                        self.recording = None;
+                    }
+                    return;
                 }
-                if self.view == View::Main {
-                    if ui.button(self.t(T::Reset)).clicked() {
-                        self.reset();
-                    }
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new(self.t(T::ScanNow)))
-                        .clicked()
-                    {
-                        self.start_scan(ui.ctx());
-                    }
+                if ui.button(self.t(T::Settings)).clicked() {
+                    self.view = View::Settings;
+                }
+                if ui.button(self.t(T::RumorsTab)).clicked() {
+                    self.view = View::Rumors;
+                }
+                if ui.button(self.t(T::Reset)).clicked() {
+                    self.reset();
+                }
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new(self.t(T::ScanNow)))
+                    .clicked()
+                {
+                    self.start_scan(ui.ctx());
                 }
             });
         });
+    }
+
+    /// Edycja typu, oceny i opisu rumorów. Zmiany działają od razu (także na bieżącą pulę).
+    fn rumors_view(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(self.t(T::RumorsHint)).weak());
+        ui.add_space(4.0);
+        let mut changed: Vec<(String, RumorOverride)> = Vec::new();
+        let names: Vec<String> = self.base_db.rumors.keys().cloned().collect();
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                egui::Grid::new("rumors")
+                    .num_columns(5)
+                    .striped(true)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(self.t(T::RumorName)).strong());
+                        ui.label(RichText::new(self.t(T::RumorType)).strong());
+                        ui.label(RichText::new(self.t(T::RumorScore)).strong());
+                        ui.label(RichText::new(self.t(T::RumorDesc)).strong());
+                        ui.label("");
+                        ui.end_row();
+
+                        for name in &names {
+                            let base = &self.base_db.rumors[name];
+                            let mut r = self.db.rumors[name].clone();
+                            let edited = !RumorOverride::diff(base, &r).is_empty();
+
+                            let label = RichText::new(name.as_str()).strong();
+                            ui.label(if edited {
+                                label.color(PRIORITY_COLOR)
+                            } else {
+                                label
+                            });
+
+                            let mut any = false;
+                            egui::ComboBox::from_id_salt(("kind", name))
+                                .width(90.0)
+                                .selected_text(self.t(kind_label(r.kind)))
+                                .show_ui(ui, |ui| {
+                                    for k in Kind::ALL {
+                                        any |= ui
+                                            .selectable_value(&mut r.kind, k, self.t(kind_label(k)))
+                                            .changed();
+                                    }
+                                });
+
+                            ui.horizontal(|ui| {
+                                any |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut r.score)
+                                            .range(0.0..=10.0)
+                                            .speed(0.05)
+                                            .fixed_decimals(1),
+                                    )
+                                    .changed();
+                                let tier = crate::db::tier_for_score(r.score);
+                                ui.label(RichText::new(tier).strong().color(tier_color(tier)));
+                            });
+
+                            any |= ui
+                                .add(egui::TextEdit::singleline(&mut r.desc).desired_width(200.0))
+                                .changed();
+
+                            if ui
+                                .add_enabled(
+                                    edited,
+                                    egui::Button::new(self.t(T::RestoreOne)).small(),
+                                )
+                                .clicked()
+                            {
+                                changed.push((name.clone(), RumorOverride::default()));
+                            } else if any {
+                                changed.push((name.clone(), RumorOverride::diff(base, &r)));
+                            }
+                            ui.end_row();
+                        }
+                    });
+
+                ui.add_space(8.0);
+                let any_edited = !self.cfg.rumor_overrides.is_empty();
+                if ui
+                    .add_enabled(any_edited, egui::Button::new(self.t(T::RestoreAllRumors)))
+                    .clicked()
+                {
+                    for name in &names {
+                        changed.push((name.clone(), RumorOverride::default()));
+                    }
+                }
+            });
+
+        if !changed.is_empty() {
+            for (name, o) in changed {
+                if o.is_empty() {
+                    self.cfg.rumor_overrides.remove(&name);
+                } else {
+                    self.cfg.rumor_overrides.insert(name, o);
+                }
+            }
+            self.db = Arc::new(self.base_db.with_overrides(&self.cfg.rumor_overrides));
+            self.rumors_dirty = true;
+        }
+        // Zapis dopiero po puszczeniu myszy (przeciąganie oceny zmienia ją co klatkę)
+        if self.rumors_dirty && !ui.input(|i| i.pointer.any_down()) {
+            self.rumors_dirty = false;
+            self.save();
+        }
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
@@ -771,9 +888,12 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button(self.t(T::Restore)).clicked() {
+                        // Język i własne oceny rumorów zostają (oceny mają osobne „przywróć”)
                         let lang = self.cfg.lang;
+                        let rumor_overrides = std::mem::take(&mut self.cfg.rumor_overrides);
                         self.cfg = Config {
                             lang,
+                            rumor_overrides,
                             ..Config::default()
                         };
                         self.apply_hotkeys();
@@ -860,8 +980,13 @@ impl App {
             egui::CentralPanel::default().show(ui, |ui| match self.view {
                 View::Main => self.main_view(ui),
                 View::Settings => self.settings_view(ui),
+                View::Rumors => self.rumors_view(ui),
             });
             if ui.input(|i| i.viewport().close_requested()) {
+                if self.rumors_dirty {
+                    self.rumors_dirty = false;
+                    self.save();
+                }
                 self.main_open = false;
                 self.recording = None;
                 if self.tray.is_none() {
@@ -941,6 +1066,14 @@ fn test_image() -> Option<Result<capture::Capture, capture::CaptureError>> {
                 }
             }),
     )
+}
+
+fn kind_label(k: Kind) -> T {
+    match k {
+        Kind::Map => T::Maps,
+        Kind::Unique => T::Uniques,
+        Kind::Boss => T::Bosses,
+    }
 }
 
 /// Kolor nazw rumorów z typu priorytetowego (×1.5).

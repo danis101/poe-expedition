@@ -1,6 +1,6 @@
 [package]
 name = "poe-logbook-accumulator"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "Skaner rumorów z Expedition Logbooków (Path of Exile 2) – ocena logbooka na podstawie wykrytych rumorów"
 license = "Apache-2.0"
