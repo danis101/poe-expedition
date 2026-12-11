@@ -22,3 +22,24 @@ target/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Lokalne notatki, plany i mapy projektu (tylko na dysku, nie do repo)
+.notes/
+notes/
+*.local.md
+PLAN*.md
+ROADMAP*.md
+TODO*.md
+NOTES*.md
+
+# Pliki narzędzi AI / asystentów
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+
+# Logi i śmieci z testów / lokalnego pakowania
+*.log
+scratch/
+AppDir/
+*.AppImage
+linuxdeploy*.AppImage
