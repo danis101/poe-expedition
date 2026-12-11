@@ -1,0 +1,150 @@
+//! Tłumaczenia interfejsu (PL / EN). Nazwy rumorów i opisy zostają po angielsku, jak w grze.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    Pl,
+    #[default]
+    En,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 2] = [Lang::En, Lang::Pl];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Lang::Pl => "Polski",
+            Lang::En => "English",
+        }
+    }
+}
+
+/// Klucze tekstów interfejsu.
+#[derive(Debug, Clone, Copy)]
+pub enum T {
+    Settings,
+    Back,
+    Reset,
+    ScanNow,
+    EmptyPool,
+    HintKeys,
+    Maps,
+    Uniques,
+    Bosses,
+    Logbook,
+    Rumors,
+    Avg,
+    Detected,
+    NothingDetected,
+    Scanning,
+    ScanError,
+    Language,
+    Priority,
+    Hotkeys,
+    HotkeyScan,
+    HotkeyReset,
+    PressKey,
+    HotkeyTaken,
+    Change,
+    ScaleMultiplier,
+    ScaleHint,
+    Calibration,
+    CalibrationHint,
+    NoCapture,
+    ScanArea,
+    Width,
+    Height,
+    OffsetX,
+    OffsetY,
+    AlwaysOnTop,
+    WaylandOnTopHint,
+    SimpleView,
+    ConfigFile,
+    Restore,
+}
+
+pub fn tr(lang: Lang, key: T) -> &'static str {
+    use T::*;
+    match (lang, key) {
+        (Lang::Pl, Settings) => "Ustawienia",
+        (Lang::En, Settings) => "Settings",
+        (Lang::Pl, Back) => "Wróć",
+        (Lang::En, Back) => "Back",
+        (Lang::Pl, Reset) => "Wyczyść",
+        (Lang::En, Reset) => "Clear",
+        (Lang::Pl, ScanNow) => "Skanuj",
+        (Lang::En, ScanNow) => "Scan",
+        (Lang::Pl, EmptyPool) => "Najedź kursorem na logbook w grze i naciśnij skrót skanowania.",
+        (Lang::En, EmptyPool) => "Hover a logbook in game and press the scan hotkey.",
+        (Lang::Pl, HintKeys) => "skanuj: {scan}   wyczyść: {reset}",
+        (Lang::En, HintKeys) => "scan: {scan}   clear: {reset}",
+        (Lang::Pl, Maps) => "Mapy",
+        (Lang::En, Maps) => "Maps",
+        (Lang::Pl, Uniques) => "Unikalne wyspy",
+        (Lang::En, Uniques) => "Unique islands",
+        (Lang::Pl, Bosses) => "Bossowie",
+        (Lang::En, Bosses) => "Bosses",
+        (Lang::Pl, Logbook) => "Logbook",
+        (Lang::En, Logbook) => "Logbook",
+        (Lang::Pl, Rumors) => "rumory",
+        (Lang::En, Rumors) => "rumors",
+        (Lang::Pl, Avg) => "śr.",
+        (Lang::En, Avg) => "avg",
+        (Lang::Pl, Detected) => "Wykryto {n} w {ms} ms",
+        (Lang::En, Detected) => "Detected {n} in {ms} ms",
+        (Lang::Pl, NothingDetected) => "Nic nie wykryto – sprawdź kalibrację w ustawieniach",
+        (Lang::En, NothingDetected) => "Nothing detected – check calibration in settings",
+        (Lang::Pl, Scanning) => "Skanowanie…",
+        (Lang::En, Scanning) => "Scanning…",
+        (Lang::Pl, ScanError) => "Błąd skanu",
+        (Lang::En, ScanError) => "Scan error",
+        (Lang::Pl, Language) => "Język",
+        (Lang::En, Language) => "Language",
+        (Lang::Pl, Priority) => "Priorytet (×1.5)",
+        (Lang::En, Priority) => "Priority (×1.5)",
+        (Lang::Pl, Hotkeys) => "Skróty globalne",
+        (Lang::En, Hotkeys) => "Global hotkeys",
+        (Lang::Pl, HotkeyScan) => "Skanuj",
+        (Lang::En, HotkeyScan) => "Scan",
+        (Lang::Pl, HotkeyReset) => "Wyczyść",
+        (Lang::En, HotkeyReset) => "Clear",
+        (Lang::Pl, PressKey) => "naciśnij klawisz… (Esc anuluje)",
+        (Lang::En, PressKey) => "press a key… (Esc cancels)",
+        (Lang::Pl, HotkeyTaken) => "Nie udało się zarejestrować skrótu (zajęty przez inny program?)",
+        (Lang::En, HotkeyTaken) => "Could not register hotkey (used by another program?)",
+        (Lang::Pl, Change) => "Zmień",
+        (Lang::En, Change) => "Change",
+        (Lang::Pl, ScaleMultiplier) => "Korekta skali",
+        (Lang::En, ScaleMultiplier) => "Scale correction",
+        (Lang::Pl, ScaleHint) => "1.00 = automatycznie wg wysokości ekranu. Zmieniaj tylko przy innej skali UI w grze.",
+        (Lang::En, ScaleHint) => "1.00 = automatic from screen height. Change only if in-game UI scale differs.",
+        (Lang::Pl, Calibration) => "Kalibracja – ostatni zrzut",
+        (Lang::En, Calibration) => "Calibration – last capture",
+        (Lang::Pl, CalibrationHint) => "Wyniki dopasowania (próg {th}). Przesuń suwak, aż właściwe rumory będą wyraźnie powyżej progu.",
+        (Lang::En, CalibrationHint) => "Match scores (threshold {th}). Move the slider until the right rumors are clearly above it.",
+        (Lang::Pl, NoCapture) => "Brak zrzutu – zeskanuj logbook w grze.",
+        (Lang::En, NoCapture) => "No capture yet – scan a logbook in game.",
+        (Lang::Pl, ScanArea) => "Obszar skanu (px przy 1440p)",
+        (Lang::En, ScanArea) => "Scan area (px at 1440p)",
+        (Lang::Pl, Width) => "Szerokość",
+        (Lang::En, Width) => "Width",
+        (Lang::Pl, Height) => "Wysokość",
+        (Lang::En, Height) => "Height",
+        (Lang::Pl, OffsetX) => "Przesunięcie X",
+        (Lang::En, OffsetX) => "Offset X",
+        (Lang::Pl, OffsetY) => "Przesunięcie Y",
+        (Lang::En, OffsetY) => "Offset Y",
+        (Lang::Pl, AlwaysOnTop) => "Zawsze na wierzchu",
+        (Lang::En, AlwaysOnTop) => "Always on top",
+        (Lang::Pl, WaylandOnTopHint) => "Wayland: ustaw w systemie – na KDE Alt+F3 > Więcej działań > Zawsze na wierzchu",
+        (Lang::En, WaylandOnTopHint) => "Wayland: set it in the system – on KDE Alt+F3 > More Actions > Keep Above Others",
+        (Lang::Pl, SimpleView) => "Widok uproszczony",
+        (Lang::En, SimpleView) => "Simple view",
+        (Lang::Pl, ConfigFile) => "Plik ustawień",
+        (Lang::En, ConfigFile) => "Settings file",
+        (Lang::Pl, Restore) => "Przywróć domyślne",
+        (Lang::En, Restore) => "Restore defaults",
+    }
+}

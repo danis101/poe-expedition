@@ -9,24 +9,7 @@ use image::{imageops, GrayImage};
 use xcap::Monitor;
 
 /// Obszar skanu w pikselach ekranu 1440p (skalowany z wysokością monitora), względem kursora.
-#[derive(Debug, Clone, Copy)]
-pub struct Area {
-    pub width: u32,
-    pub height: u32,
-    pub offset_x: i32,
-    pub offset_y: i32,
-}
-
-impl Default for Area {
-    fn default() -> Self {
-        Self {
-            width: 1000,
-            height: 800,
-            offset_x: 0,
-            offset_y: 0,
-        }
-    }
-}
+pub use crate::config::ScanArea as Area;
 
 pub struct Capture {
     pub image: GrayImage,

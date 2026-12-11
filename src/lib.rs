@@ -1,12 +1,19 @@
 //! Rdzeń skanera: baza rumorów, dopasowanie template'ów i ocena logbooka.
 //! Nie zależy od systemu – zrzut ekranu i kursor są w module `capture` (feature "capture").
 
+pub mod config;
 pub mod db;
 pub mod eval;
+pub mod i18n;
 pub mod matcher;
 
 #[cfg(feature = "capture")]
 pub mod capture;
+
+#[cfg(feature = "gui")]
+pub mod gui;
+#[cfg(feature = "gui")]
+pub mod hotkeys;
 
 /// Template'y są wycięte z ekranu o tej wysokości. UI w PoE skaluje się z WYSOKOŚCIĄ ekranu,
 /// więc skala = wysokość monitora / BASE_HEIGHT (proporcje 16:9 / 21:9 / 16:10 bez znaczenia).

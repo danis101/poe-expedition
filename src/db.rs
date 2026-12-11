@@ -9,7 +9,7 @@ include!(concat!(env!("OUT_DIR"), "/templates.rs"));
 
 const DB_JSON: &str = include_str!("../assets/rumors_db.json");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Map,
