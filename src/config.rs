@@ -43,6 +43,8 @@ pub struct Config {
     pub scale_multiplier: f32,
     pub area: ScanArea,
     pub simple_view: bool,
+    /// Sprawdzanie nowych wersji na GitHubie przy starcie.
+    pub check_updates: bool,
 }
 
 impl Default for Config {
@@ -55,6 +57,7 @@ impl Default for Config {
             scale_multiplier: 1.0,
             area: ScanArea::default(),
             simple_view: false,
+            check_updates: true,
         }
     }
 }

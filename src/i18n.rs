@@ -64,6 +64,9 @@ pub enum T {
     Quit,
     TrayFailed,
     OverlayHint,
+    UpdateAvailable,
+    Download,
+    CheckUpdates,
 }
 
 pub fn tr(lang: Lang, key: T) -> &'static str {
@@ -147,6 +150,12 @@ pub fn tr(lang: Lang, key: T) -> &'static str {
         (Lang::En, TrayFailed) => "No tray icon – closing this window quits the app",
         (Lang::Pl, OverlayHint) => "Overlay pojawia się przy kursorze po skanie i znika, gdy odsuniesz mysz.",
         (Lang::En, OverlayHint) => "The overlay appears next to the cursor after a scan and hides when you move the mouse away.",
+        (Lang::Pl, UpdateAvailable) => "Dostępna nowa wersja {new} (masz {cur})",
+        (Lang::En, UpdateAvailable) => "New version {new} available (you have {cur})",
+        (Lang::Pl, Download) => "Pobierz",
+        (Lang::En, Download) => "Download",
+        (Lang::Pl, CheckUpdates) => "Sprawdzaj aktualizacje",
+        (Lang::En, CheckUpdates) => "Check for updates",
         (Lang::Pl, Restore) => "Przywróć domyślne",
         (Lang::En, Restore) => "Restore defaults",
     }

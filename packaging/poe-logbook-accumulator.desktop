@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PoE Logbook Accumulator
+Comment=Rates Path of Exile 2 Expedition logbooks from their Island Rumours
+Exec=poe-logbook
+Icon=poe-logbook-accumulator
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=poe-logbook-accumulator

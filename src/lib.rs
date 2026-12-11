@@ -16,6 +16,8 @@ pub mod gui;
 pub mod hotkeys;
 #[cfg(feature = "gui")]
 pub mod tray;
+#[cfg(feature = "gui")]
+pub mod update;
 
 /// Template'y są wycięte z ekranu o tej wysokości. UI w PoE skaluje się z WYSOKOŚCIĄ ekranu,
 /// więc skala = wysokość monitora / BASE_HEIGHT (proporcje 16:9 / 21:9 / 16:10 bez znaczenia).

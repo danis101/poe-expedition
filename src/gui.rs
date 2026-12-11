@@ -25,6 +25,7 @@ use crate::i18n::{tr, Lang, T};
 use crate::matcher::{self, Detection};
 use crate::scale_for;
 use crate::tray::{self, Tray, TrayCmd};
+use crate::update::{self, UpdateInfo};
 
 /// Szerokość overlaya w punktach.
 const OVERLAY_WIDTH: f32 = 380.0;
@@ -100,6 +101,8 @@ pub struct App {
     rescoring: bool,
     tray: Option<Tray>,
     tray_rx: Receiver<TrayCmd>,
+    update: Option<UpdateInfo>,
+    update_rx: Receiver<UpdateInfo>,
     main_open: bool,
     overlay: Overlay,
 }
@@ -137,6 +140,11 @@ impl App {
             }
         };
 
+        let (update_tx, update_rx) = channel();
+        if cfg.check_updates {
+            spawn_update_checker(update_tx, cc.egui_ctx.clone());
+        }
+
         let test_mode = std::env::var_os(TEST_IMAGE_ENV).is_some();
         let mut app = Self {
             db: Arc::new(Database::embedded()),
@@ -159,6 +167,8 @@ impl App {
             rescoring: false,
             tray,
             tray_rx,
+            update: None,
+            update_rx,
             overlay: Overlay {
                 visible: false,
                 anchor: (0, 0),
@@ -302,6 +312,38 @@ impl App {
                 Action::Reset => self.reset(),
             }
         }
+    }
+
+    fn handle_update(&mut self) {
+        while let Ok(info) = self.update_rx.try_recv() {
+            if self.update.as_ref() != Some(&info) {
+                // Nowa wersja – pokaż okno główne z informacją
+                self.update = Some(info);
+                self.main_open = true;
+            }
+        }
+    }
+
+    fn update_banner(&self, ui: &mut egui::Ui) {
+        let Some(info) = &self.update else { return };
+        egui::Frame::new()
+            .fill(Color32::from_rgb(40, 70, 40))
+            .corner_radius(4.0)
+            .inner_margin(6.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let text = self
+                        .t(T::UpdateAvailable)
+                        .replace("{new}", &info.version)
+                        .replace("{cur}", update::CURRENT_VERSION);
+                    ui.label(RichText::new(text).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(self.t(T::Download)).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(&info.url));
+                        }
+                    });
+                });
+            });
     }
 
     fn handle_tray(&mut self, ctx: &egui::Context) {
@@ -600,6 +642,11 @@ impl App {
         if self.tray.is_none() {
             ui.label(RichText::new(self.t(T::TrayFailed)).weak().small());
         }
+        ui.label(
+            RichText::new(format!("v{}", update::CURRENT_VERSION))
+                .weak()
+                .small(),
+        );
     }
 
     fn main_view(&mut self, ui: &mut egui::Ui) {
@@ -677,6 +724,10 @@ impl App {
 
                         ui.label(self.t(T::SimpleView));
                         changed |= ui.checkbox(&mut self.cfg.simple_view, "").changed();
+                        ui.end_row();
+
+                        ui.label(self.t(T::CheckUpdates));
+                        changed |= ui.checkbox(&mut self.cfg.check_updates, "").changed();
                         ui.end_row();
                     });
 
@@ -798,6 +849,7 @@ impl App {
             egui::Panel::top("top").show(ui, |ui| {
                 ui.add_space(4.0);
                 self.top_bar(ui);
+                self.update_banner(ui);
                 ui.add_space(2.0);
             });
             egui::Panel::bottom("status").show(ui, |ui| {
@@ -831,6 +883,7 @@ impl eframe::App for App {
         self.handle_messages(ctx);
         self.handle_hotkeys(ctx);
         self.handle_tray(ctx);
+        self.handle_update();
         self.track_cursor(ctx);
     }
 
@@ -839,6 +892,23 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.main_window(&ctx);
     }
+}
+
+/// Wątek sprawdzający nowe wydania: przy starcie i potem co kilka godzin.
+fn spawn_update_checker(tx: Sender<UpdateInfo>, ctx: egui::Context) {
+    std::thread::spawn(move || loop {
+        match update::check() {
+            Ok(Some(info)) => {
+                if tx.send(info).is_err() {
+                    return; // aplikacja się zamyka
+                }
+                ctx.request_repaint();
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("sprawdzanie aktualizacji: {e}"),
+        }
+        std::thread::sleep(update::CHECK_INTERVAL);
+    });
 }
 
 fn main_viewport_id() -> ViewportId {
