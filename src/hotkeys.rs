@@ -33,7 +33,12 @@ impl Hotkeys {
                 wake();
             }
         }));
-        Ok(Self { manager, scan: None, reset: None, events })
+        Ok(Self {
+            manager,
+            scan: None,
+            reset: None,
+            events,
+        })
     }
 
     /// Rejestruje skróty od nowa. Zwraca błąd dla tych, których nie udało się ustawić.
@@ -62,7 +67,11 @@ impl Hotkeys {
         let reset = register(reset);
         self.scan = scan;
         self.reset = reset;
-        if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     /// Akcje z naciśnięć od ostatniego wywołania.
@@ -91,8 +100,16 @@ pub fn hotkey_string(key: eframe::egui::Key, mods: eframe::egui::Modifiers) -> O
         k if (Key::F1 as u32..=Key::F24 as u32).contains(&(k as u32)) => name.to_owned(),
         k if (Key::A as u32..=Key::Z as u32).contains(&(k as u32)) => format!("Key{name}"),
         k if (Key::Num0 as u32..=Key::Num9 as u32).contains(&(k as u32)) => format!("Digit{name}"),
-        Key::Insert | Key::Delete | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Space
-        | Key::Tab | Key::Backspace | Key::Enter => name.to_owned(),
+        Key::Insert
+        | Key::Delete
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown
+        | Key::Space
+        | Key::Tab
+        | Key::Backspace
+        | Key::Enter => name.to_owned(),
         _ => return None,
     };
     let mut parts = Vec::new();

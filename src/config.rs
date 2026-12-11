@@ -23,7 +23,12 @@ pub struct ScanArea {
 
 impl Default for ScanArea {
     fn default() -> Self {
-        Self { width: 1000, height: 800, offset_x: 0, offset_y: 0 }
+        Self {
+            width: 1000,
+            height: 800,
+            offset_x: 0,
+            offset_y: 0,
+        }
     }
 }
 
@@ -37,7 +42,6 @@ pub struct Config {
     /// Ręczna korekta skali template'ów (1.0 = brak), np. pod skalę UI w grze.
     pub scale_multiplier: f32,
     pub area: ScanArea,
-    pub always_on_top: bool,
     pub simple_view: bool,
 }
 
@@ -50,7 +54,6 @@ impl Default for Config {
             priority: Kind::Map,
             scale_multiplier: 1.0,
             area: ScanArea::default(),
-            always_on_top: true,
             simple_view: false,
         }
     }
@@ -71,7 +74,9 @@ pub fn config_path() -> Option<PathBuf> {
 impl Config {
     /// Wczytuje ustawienia; przy braku pliku lub błędzie – domyślne (nieznane/brakujące pola też).
     pub fn load() -> Self {
-        let Some(path) = config_path() else { return Self::default() };
+        let Some(path) = config_path() else {
+            return Self::default();
+        };
         let mut cfg: Self = std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -83,7 +88,8 @@ impl Config {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = config_path().ok_or_else(|| std::io::Error::other("brak katalogu konfiguracji"))?;
+        let path =
+            config_path().ok_or_else(|| std::io::Error::other("brak katalogu konfiguracji"))?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -101,7 +107,8 @@ mod tests {
 
     #[test]
     fn partial_json_uses_defaults() {
-        let cfg: Config = serde_json::from_str(r#"{"hotkey_scan":"F9","priority":"boss"}"#).unwrap();
+        let cfg: Config =
+            serde_json::from_str(r#"{"hotkey_scan":"F9","priority":"boss"}"#).unwrap();
         assert_eq!(cfg.hotkey_scan, "F9");
         assert_eq!(cfg.priority, Kind::Boss);
         assert_eq!(cfg.hotkey_reset, "F12");

@@ -1,17 +1,24 @@
 // Na Windows bez okna konsoli w wersji release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use logbook::config::Config;
 use logbook::{capture, gui};
 
 fn main() -> eframe::Result {
     // Musi być przed utworzeniem jakiegokolwiek okna.
     capture::init_dpi_awareness();
 
-    let cfg = Config::load();
+    // Linux: okna przez X11 (XWayland). Tylko tam overlay może sam ustawić swoją pozycję
+    // i trzymać się nad grą – gra przez Protona i tak działa w XWayland.
+    // Zrzuty ekranu nadal idą przez Wayland (xcap patrzy na XDG_SESSION_TYPE).
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
+        // Bezpieczne: jesteśmy na początku main, przed startem jakichkolwiek wątków.
+        std::env::remove_var("WAYLAND_DISPLAY");
+    }
+
     eframe::run_native(
         "poe-logbook-accumulator",
-        gui::native_options(&cfg),
+        gui::native_options(),
         Box::new(|cc| Ok(Box::new(gui::App::new(cc)))),
     )
 }

@@ -25,20 +25,22 @@ default = ["capture", "gui"]
 # Zrzut ekranu i pozycja kursora (zależności systemowe). Bez tej funkcji
 # biblioteka (baza, dopasowanie, ocena) kompiluje się i testuje bez nich.
 capture = ["dep:xcap"]
-gui = ["capture", "dep:eframe", "dep:global-hotkey"]
+gui = ["capture", "dep:eframe", "dep:global-hotkey", "dep:tray-icon", "dep:ksni"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 xcap = { version = "0.10", optional = true }
-eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 global-hotkey = { version = "0.11", optional = true }
 
 [build-dependencies]
 winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
+# Windows: OpenGL (glow) – lżej niż wgpu, działa wszędzie
+eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "default_fonts"] }
+tray-icon = { version = "0.28", optional = true }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_UI_HiDpi",
@@ -46,6 +48,10 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Linux: okno przez X11/XWayland (tylko tam overlay może sam ustawić pozycję i być nad grą),
+# renderowane przez wgpu/Vulkan – OpenGL przez GLX zawodzi na części sterowników NVIDIA.
+eframe = { version = "0.38", optional = true, default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+ksni = { version = "0.3", optional = true, default-features = false, features = ["blocking", "async-io"] }
 x11rb = { version = "0.13", default-features = false }
 
 [profile.release]

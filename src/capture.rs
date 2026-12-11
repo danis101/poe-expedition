@@ -16,6 +16,9 @@ pub struct Capture {
     /// Wysokość monitora w px fizycznych – do wyliczenia skali template'ów.
     pub monitor_height: u32,
     pub cursor: Option<(i32, i32)>,
+    /// Prostokąt monitora (x, y, szerokość, wysokość) w układzie współrzędnych kursora –
+    /// do ustawienia overlaya tak, żeby nie wychodził poza ekran.
+    pub monitor_rect: (i32, i32, u32, u32),
 }
 
 #[derive(Debug)]
@@ -62,11 +65,24 @@ pub fn cursor_position() -> Option<(i32, i32)> {
 
 #[cfg(target_os = "linux")]
 fn x11_cursor() -> Option<(i32, i32)> {
+    use std::sync::Mutex;
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::ConnectionExt;
-    let (conn, screen) = x11rb::connect(None).ok()?;
-    let root = conn.setup().roots.get(screen)?.root;
-    let reply = conn.query_pointer(root).ok()?.reply().ok()?;
+    use x11rb::rust_connection::RustConnection;
+
+    // Połączenie z serwerem X trzymamy na stałe – overlay pyta o kursor kilka razy na sekundę.
+    static CONN: Mutex<Option<(RustConnection, u32)>> = Mutex::new(None);
+    let mut guard = CONN.lock().ok()?;
+    if guard.is_none() {
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen)?.root;
+        *guard = Some((conn, root));
+    }
+    let (conn, root) = guard.as_ref()?;
+    let Some(reply) = conn.query_pointer(*root).ok().and_then(|c| c.reply().ok()) else {
+        *guard = None; // zerwane połączenie – następnym razem połączymy się od nowa
+        return None;
+    };
     // Pod XWayland pozycja jest aktualna tylko, gdy kursor jest nad oknem X (np. grą przez Proton).
     reply
         .same_screen
@@ -132,5 +148,6 @@ pub fn capture_around_cursor(area: Area) -> Result<Capture, CaptureError> {
         image,
         monitor_height: ih,
         cursor,
+        monitor_rect: (mx, my, mw, mh),
     })
 }
