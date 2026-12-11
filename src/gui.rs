@@ -90,6 +90,8 @@ pub struct App {
     db: Arc<Database>,
     /// Zmiany w rumorach czekają na zapis (zapisujemy po puszczeniu myszy, nie co klatkę).
     rumors_dirty: bool,
+    /// Czy już wyłączyliśmy cień/zaokrąglenie okna overlaya (Windows).
+    window_tweaked: bool,
     cfg: Config,
     pool: BTreeSet<String>,
     status: Status,
@@ -157,6 +159,7 @@ impl App {
             db: Arc::new(base_db.with_overrides(&cfg.rumor_overrides)),
             base_db: Arc::new(base_db),
             rumors_dirty: false,
+            window_tweaked: false,
             calib_multiplier: cfg.scale_multiplier,
             // Okno główne od razu: przy pierwszym uruchomieniu albo gdy nie ma traya
             main_open: first_run || tray.is_none() || std::env::var_os(TEST_MAIN_ENV).is_some(),
@@ -467,6 +470,13 @@ impl App {
             if self.overlay.size != egui::Vec2::splat(1.0) {
                 self.overlay.size = egui::Vec2::splat(1.0);
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::Vec2::splat(1.0)));
+                // Windows i tak potrafi dorysować coś wokół okna (cień, rogi) – schowany overlay
+                // wysuwamy poza ekran, żeby nic nie było widać.
+                if cfg!(windows) {
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
+                        -32000.0, -32000.0,
+                    )));
+                }
             }
             return;
         }
@@ -753,8 +763,10 @@ impl App {
             );
         });
         if let Some(e) = &self.hotkey_error {
-            ui.label(RichText::new(self.t(T::HotkeyTaken)).color(Color32::from_rgb(230, 120, 90)))
-                .on_hover_text(e);
+            ui.label(
+                RichText::new(self.t(T::HotkeyTaken).replace("{keys}", e))
+                    .color(Color32::from_rgb(230, 120, 90)),
+            );
         }
         if self.tray.is_none() {
             ui.label(RichText::new(self.t(T::TrayFailed)).weak().small());
@@ -1012,7 +1024,11 @@ impl eframe::App for App {
         self.track_cursor(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if !self.window_tweaked {
+            self.window_tweaked = true;
+            disable_window_shadow(frame);
+        }
         self.overlay_ui(ui);
         let ctx = ui.ctx().clone();
         self.main_window(&ctx);
@@ -1035,6 +1051,33 @@ fn spawn_update_checker(tx: Sender<UpdateInfo>, ctx: egui::Context) {
         std::thread::sleep(update::CHECK_INTERVAL);
     });
 }
+
+/// Windows (DWM) rysuje oknom bez ramki cień i – na Windows 11 – zaokrąglone rogi; egui włącza
+/// to celowo. Na przezroczystym overlayu wygląda to jak „kulka” albo ramka, więc wyłączamy oba.
+#[cfg(windows)]
+fn disable_window_shadow(frame: &eframe::Frame) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    };
+    let Ok(handle) = frame.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    let set = |attr: u32, value: i32| unsafe {
+        // Błędy pomijamy: na starszym Windows atrybutu rogów po prostu nie ma.
+        DwmSetWindowAttribute(hwnd, attr as _, (&value as *const i32).cast(), 4);
+    };
+    set(DWMWA_NCRENDERING_POLICY as u32, DWMNCRP_DISABLED);
+    set(DWMWA_WINDOW_CORNER_PREFERENCE as u32, DWMWCP_DONOTROUND);
+}
+
+#[cfg(not(windows))]
+fn disable_window_shadow(_frame: &eframe::Frame) {}
 
 fn main_viewport_id() -> ViewportId {
     ViewportId::from_hash_of("main-window")

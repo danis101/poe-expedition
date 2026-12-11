@@ -23,7 +23,7 @@ Each release includes `SHA256SUMS.txt`. Every binary is built from this reposito
    - the **logbook tier** (S+ … D), the number of rumours and the average score,
    - rumours grouped into **maps / unique islands / bosses**, each with its own tier and destination.
 4. Move the mouse away and the overlay hides. Scan more tooltips to add their rumours to the same logbook.
-5. Press **F12** to clear the logbook and start the next one.
+5. Press **F10** (Windows) / **F12** (Linux) to clear the logbook and start the next one.
 
 Use the tray icon to open the main window (rumour pool, settings, calibration) or to quit.
 
@@ -54,7 +54,7 @@ Settings are stored in:
 
 | Setting | What it does |
 |---|---|
-| Hotkeys | Scan (default `F11`) and clear (default `F12`) |
+| Hotkeys | Scan (default `F11`) and clear (default `F10` on Windows, where `F12` is reserved by the system; `F12` on Linux) |
 | Priority | Which rumour type scores ×1.5 |
 | Scan area | Size and offset of the captured area around the cursor, in 1440p pixels (scaled automatically) |
 | Scale correction | Change it only if your in-game UI scale differs from default. `1.00` = automatic |

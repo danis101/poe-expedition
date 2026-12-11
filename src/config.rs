@@ -13,6 +13,14 @@ use crate::i18n::Lang;
 
 const APP_DIR: &str = "poe-logbook-accumulator";
 
+/// Windows rezerwuje F12 dla debuggera – RegisterHotKey zawsze go odrzuca.
+pub const DEFAULT_RESET_HOTKEY: &str = if cfg!(windows) { "F10" } else { "F12" };
+
+/// Czy skrót da się zarejestrować na tym systemie (sam F12 nie działa na Windows).
+pub fn hotkey_allowed(hotkey: &str) -> bool {
+    !(cfg!(windows) && hotkey.trim().eq_ignore_ascii_case("F12"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScanArea {
@@ -59,7 +67,7 @@ impl Default for Config {
         Self {
             lang: Lang::default(),
             hotkey_scan: "F11".into(),
-            hotkey_reset: "F12".into(),
+            hotkey_reset: DEFAULT_RESET_HOTKEY.into(),
             priority: Kind::Map,
             scale_multiplier: 1.0,
             area: ScanArea::default(),
@@ -95,6 +103,14 @@ impl Config {
         if !(cfg.scale_multiplier.is_finite() && cfg.scale_multiplier > 0.0) {
             cfg.scale_multiplier = 1.0;
         }
+        // Stary domyślny F12 nie działa na Windows – zamieniamy na działające domyślne
+        let defaults = Self::default();
+        if !hotkey_allowed(&cfg.hotkey_scan) {
+            cfg.hotkey_scan = defaults.hotkey_scan;
+        }
+        if !hotkey_allowed(&cfg.hotkey_reset) {
+            cfg.hotkey_reset = defaults.hotkey_reset;
+        }
         cfg
     }
 
@@ -122,7 +138,8 @@ mod tests {
             serde_json::from_str(r#"{"hotkey_scan":"F9","priority":"boss"}"#).unwrap();
         assert_eq!(cfg.hotkey_scan, "F9");
         assert_eq!(cfg.priority, Kind::Boss);
-        assert_eq!(cfg.hotkey_reset, "F12");
+        assert_eq!(cfg.hotkey_reset, DEFAULT_RESET_HOTKEY);
+        assert!(hotkey_allowed(DEFAULT_RESET_HOTKEY) && hotkey_allowed(&cfg.hotkey_scan));
         assert_eq!(cfg.area, ScanArea::default());
     }
 }

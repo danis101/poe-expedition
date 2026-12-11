@@ -3078,12 +3078,13 @@ dependencies = [
 
 [[package]]
 name = "poe-logbook-accumulator"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "eframe",
  "global-hotkey",
  "image",
  "ksni",
+ "raw-window-handle",
  "rustls",
  "serde",
  "serde_json",

@@ -41,7 +41,7 @@ impl Hotkeys {
         })
     }
 
-    /// Rejestruje skróty od nowa. Zwraca błąd dla tych, których nie udało się ustawić.
+    /// Rejestruje skróty od nowa. Błąd = skróty (oddzielone przecinkami), których nie udało się ustawić.
     pub fn set(&mut self, scan: &str, reset: &str) -> Result<(), String> {
         for hk in [self.scan.take(), self.reset.take()].into_iter().flatten() {
             let _ = self.manager.unregister(hk);
@@ -51,14 +51,16 @@ impl Hotkeys {
             let hk: HotKey = match s.parse() {
                 Ok(hk) => hk,
                 Err(e) => {
-                    errors.push(format!("{s}: {e}"));
+                    eprintln!("skrót {s}: {e}");
+                    errors.push(s.to_owned());
                     return None;
                 }
             };
             match self.manager.register(hk) {
                 Ok(()) => Some(hk),
                 Err(e) => {
-                    errors.push(format!("{s}: {e}"));
+                    eprintln!("skrót {s}: {e}");
+                    errors.push(s.to_owned());
                     None
                 }
             }
@@ -70,7 +72,7 @@ impl Hotkeys {
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(errors.join("; "))
+            Err(errors.join(", "))
         }
     }
 
@@ -127,6 +129,9 @@ pub fn hotkey_string(key: eframe::egui::Key, mods: eframe::egui::Modifiers) -> O
         s.push('+');
     }
     s.push_str(&main);
-    // Sprawdzenie, czy parser global-hotkey to akceptuje
+    // Windows nie pozwala zarejestrować samego F12; reszta musi przejść parser global-hotkey
+    if !crate::config::hotkey_allowed(&s) {
+        return None;
+    }
     s.parse::<HotKey>().ok().map(|_| s)
 }

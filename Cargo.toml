@@ -1,6 +1,6 @@
 [package]
 name = "poe-logbook-accumulator"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "Skaner rumorów z Expedition Logbooków (Path of Exile 2) – ocena logbooka na podstawie wykrytych rumorów"
 license = "Apache-2.0"
@@ -46,8 +46,11 @@ winresource = "0.1"
 # Windows: OpenGL (glow) – lżej niż wgpu, działa wszędzie
 eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "default_fonts", "links"] }
 tray-icon = { version = "0.28", optional = true }
+# Uchwyt okna overlaya (wyłączenie cienia DWM)
+raw-window-handle = "0.6"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
