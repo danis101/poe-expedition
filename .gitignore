@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# PyInstaller
+build/
+dist/
+
+# Pliki generowane przez aplikację w czasie działania
+config.json
+scan_log.txt
+capture_debug.png
+
+# Rust
+target/
+
+# Edytory / system
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
