@@ -95,7 +95,7 @@ cargo build --release          # target/release/poe-logbook (+ poe-logbook-cli)
 cargo test --release           # includes a test on a real in-game screenshot
 ```
 
-Linux build dependencies (Debian/Ubuntu names): `pkg-config clang libxcb1-dev libxkbcommon-dev libwayland-dev libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev`.
+Linux build dependencies (Debian/Ubuntu names): `pkg-config clang libxcb1-dev libxkbcommon-dev libwayland-dev libx11-dev libxext-dev libxcursor-dev libgl-dev libegl-dev libdrm-dev libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev`.
 
 To build the Windows `.exe` from Linux, run `rustup target add x86_64-pc-windows-gnu`, install `mingw-w64-gcc`, then:
 
