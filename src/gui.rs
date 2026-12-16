@@ -1081,6 +1081,7 @@ fn spawn_update_checker(tx: Sender<UpdateInfo>, ctx: egui::Context) {
 
 /// Windows (DWM) rysuje oknom bez ramki cień i – na Windows 11 – zaokrąglone rogi; egui włącza
 /// to celowo. Na przezroczystym overlayu wygląda to jak „kulka” albo ramka, więc wyłączamy oba.
+/// Do tego inicjalizujemy atrybuty okna warstwowego (inaczej overlay jest niewidoczny).
 #[cfg(windows)]
 fn disable_window_shadow(frame: &eframe::Frame) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -1101,6 +1102,19 @@ fn disable_window_shadow(frame: &eframe::Frame) {
     };
     set(DWMWA_NCRENDERING_POLICY as u32, DWMNCRP_DISABLED);
     set(DWMWA_WINDOW_CORNER_PREFERENCE as u32, DWMWCP_DONOTROUND);
+
+    // „Klikanie przez okno” (mouse passthrough) winit robi stylem WS_EX_LAYERED, ale nie wywołuje
+    // SetLayeredWindowAttributes – a okno warstwowe bez tego Windows w ogóle NIE wyświetla
+    // (overlay istniał, ale był niewidoczny). Tak samo robi GLFW: pełna nieprzezroczystość
+    // okna, przezroczystość per piksel zostaje po stronie DWM.
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetLayeredWindowAttributes, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED,
+    };
+    unsafe {
+        if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0 {
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        }
+    }
 }
 
 #[cfg(not(windows))]
