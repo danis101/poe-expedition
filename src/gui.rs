@@ -32,7 +32,7 @@ const OVERLAY_WIDTH: f32 = 380.0;
 /// Odstęp overlaya od kursora (px przy 1440p).
 const OVERLAY_GAP: f32 = 32.0;
 /// Overlay chowa się, gdy kursor odsunie się dalej niż tyle od miejsca skanu (px przy 1440p).
-const HIDE_DISTANCE: f32 = 160.0;
+const HIDE_DISTANCE: f32 = 320.0;
 /// Jak często sprawdzamy kursor, gdy overlay jest widoczny.
 const CURSOR_POLL: Duration = Duration::from_millis(100);
 
@@ -92,6 +92,8 @@ pub struct App {
     rumors_dirty: bool,
     /// Czy już wyłączyliśmy cień/zaokrąglenie okna overlaya (Windows).
     window_tweaked: bool,
+    /// Id okna X11 overlaya (Linux) – podnosimy je nad grę.
+    x11_window: Option<u32>,
     cfg: Config,
     pool: BTreeSet<String>,
     status: Status,
@@ -162,6 +164,7 @@ impl App {
             base_db: Arc::new(base_db),
             rumors_dirty: false,
             window_tweaked: false,
+            x11_window: None,
             calib_multiplier: cfg.scale_multiplier,
             // Okno główne od razu: przy pierwszym uruchomieniu albo gdy nie ma traya
             main_open: first_run || tray.is_none() || std::env::var_os(TEST_MAIN_ENV).is_some(),
@@ -447,6 +450,7 @@ impl App {
             return;
         }
         ctx.request_repaint_after(CURSOR_POLL);
+        self.raise_overlay();
         if std::env::var_os(TEST_IMAGE_ENV).is_some() {
             return; // w trybie testowym overlay zostaje
         }
@@ -458,6 +462,15 @@ impl App {
         let dist = (((x - ax) as f32).powi(2) + ((y - ay) as f32).powi(2)).sqrt();
         if dist > HIDE_DISTANCE * k {
             self.overlay.visible = false;
+        }
+    }
+
+    /// Gra na pełnym ekranie (KWin i inne WM-y) przykrywa okna „zawsze na wierzchu”, więc overlay
+    /// (override-redirect, poza kontrolą WM) podnosimy sami, dopóki jest widoczny.
+    fn raise_overlay(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(w) = self.x11_window {
+            capture::x11_raise(w);
         }
     }
 
@@ -1041,6 +1054,7 @@ impl eframe::App for App {
         if !self.window_tweaked {
             self.window_tweaked = true;
             disable_window_shadow(frame);
+            self.x11_window = x11_window_id(frame);
         }
         self.overlay_ui(ui);
         let ctx = ui.ctx().clone();
@@ -1091,6 +1105,22 @@ fn disable_window_shadow(frame: &eframe::Frame) {
 
 #[cfg(not(windows))]
 fn disable_window_shadow(_frame: &eframe::Frame) {}
+
+/// Id okna X11 (Linux przez X11/XWayland); na Wayland i Windows – brak.
+#[cfg(target_os = "linux")]
+fn x11_window_id(frame: &eframe::Frame) -> Option<u32> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(h) => Some(h.window as u32),
+        RawWindowHandle::Xcb(h) => Some(h.window.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_window_id(_frame: &eframe::Frame) -> Option<u32> {
+    None
+}
 
 fn main_viewport_id() -> ViewportId {
     ViewportId::from_hash_of("main-window")
@@ -1171,6 +1201,15 @@ pub fn native_options() -> eframe::NativeOptions {
         .with_taskbar(false)
         .with_active(false)
         .with_mouse_passthrough(true);
+    // KWin (i inne WM-y) stawiają aktywną grę na pełnym ekranie (także „bez ramek”) WYŻEJ niż okna
+    // „zawsze na wierzchu” – nawet typu tooltip. Okno override-redirect jest poza kontrolą WM,
+    // a na wierzch podnosimy je sami (`raise_overlay`). Działa przez X11/XWayland.
+    #[cfg(target_os = "linux")]
+    {
+        viewport = viewport
+            .with_window_type(egui::X11WindowType::Tooltip)
+            .with_override_redirect(true);
+    }
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }

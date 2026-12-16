@@ -1,6 +1,6 @@
 [package]
 name = "poe-logbook-accumulator"
-version = "2.1.2"
+version = "2.1.3"
 edition = "2021"
 description = "Skaner rumorów z Expedition Logbooków (Path of Exile 2) – ocena logbooka na podstawie wykrytych rumorów"
 license = "Apache-2.0"
@@ -61,6 +61,8 @@ windows-sys = { version = "0.59", features = [
 eframe = { version = "0.38", optional = true, default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "links"] }
 ksni = { version = "0.3", optional = true, default-features = false, features = ["blocking", "async-io"] }
 x11rb = { version = "0.13", default-features = false }
+# Uchwyt okna overlaya (podnoszenie nad grę)
+raw-window-handle = "0.6"
 
 [profile.release]
 opt-level = 3

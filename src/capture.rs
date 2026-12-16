@@ -63,14 +63,15 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     None
 }
 
+/// Wspólne, trzymane na stałe połączenie z serwerem X (kursor sprawdzamy kilka razy na sekundę).
 #[cfg(target_os = "linux")]
-fn x11_cursor() -> Option<(i32, i32)> {
+fn with_x11<R>(
+    f: impl FnOnce(&x11rb::rust_connection::RustConnection, u32) -> Option<R>,
+) -> Option<R> {
     use std::sync::Mutex;
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::ConnectionExt;
     use x11rb::rust_connection::RustConnection;
 
-    // Połączenie z serwerem X trzymamy na stałe – overlay pyta o kursor kilka razy na sekundę.
     static CONN: Mutex<Option<(RustConnection, u32)>> = Mutex::new(None);
     let mut guard = CONN.lock().ok()?;
     if guard.is_none() {
@@ -79,14 +80,36 @@ fn x11_cursor() -> Option<(i32, i32)> {
         *guard = Some((conn, root));
     }
     let (conn, root) = guard.as_ref()?;
-    let Some(reply) = conn.query_pointer(*root).ok().and_then(|c| c.reply().ok()) else {
-        *guard = None; // zerwane połączenie – następnym razem połączymy się od nowa
-        return None;
-    };
+    let r = f(conn, *root);
+    if r.is_none() {
+        *guard = None; // np. zerwane połączenie – następnym razem połączymy się od nowa
+    }
+    r
+}
+
+#[cfg(target_os = "linux")]
+fn x11_cursor() -> Option<(i32, i32)> {
+    use x11rb::protocol::xproto::ConnectionExt;
+    let reply = with_x11(|conn, root| conn.query_pointer(root).ok()?.reply().ok())?;
     // Pod XWayland pozycja jest aktualna tylko, gdy kursor jest nad oknem X (np. grą przez Proton).
     reply
         .same_screen
         .then_some((reply.root_x as i32, reply.root_y as i32))
+}
+
+/// Podnosi okno X11 na samą górę stosu (overlay nad grą na pełnym ekranie).
+#[cfg(target_os = "linux")]
+pub fn x11_raise(window: u32) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt, StackMode};
+    with_x11(|conn, _| {
+        conn.configure_window(
+            window,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        )
+        .ok()?;
+        conn.flush().ok()
+    });
 }
 
 fn monitor_rect(m: &Monitor) -> Result<(i32, i32, u32, u32), CaptureError> {
