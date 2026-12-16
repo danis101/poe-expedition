@@ -19,6 +19,12 @@ pub const DEFAULT_THRESHOLD: f32 = 0.68;
 const COARSE_CANDIDATES: usize = 5;
 /// Docelowa minimalna wysokość template'u na etapie zgrubnym (px).
 const COARSE_MIN_HEIGHT: u32 = 8;
+/// Względne skale, w których sprawdzamy każdy template. Tooltip w grze potrafi różnić się od
+/// template'ów o kilka % (inna liga, inna rozdzielczość źródła template'u), a NCC przy tekście
+/// spada mocno już przy ~2% różnicy – dlatego szukamy w kilku skalach i bierzemy najlepszą.
+pub const WIDE_STEPS: [f32; 9] = [1.0, 0.985, 1.015, 0.97, 1.03, 0.955, 1.045, 0.94, 1.06];
+/// Po znalezieniu właściwej skali kolejne skany sprawdzają tylko jej najbliższe otoczenie.
+pub const NARROW_STEPS: [f32; 3] = [1.0, 0.985, 1.015];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Detection {
@@ -26,6 +32,8 @@ pub struct Detection {
     pub score: f32,
     pub x: u32,
     pub y: u32,
+    /// Skala template'u, przy której padł najlepszy wynik.
+    pub scale: f32,
 }
 
 /// Obraz w odcieniach szarości jako f32 + sumy prefiksowe (do szybkiej średniej/wariancji okna).
@@ -271,7 +279,13 @@ impl CoarseCache {
 }
 
 /// Wynik każdego template'u (także poniżej progu) – przydatne do kalibracji i diagnostyki.
+/// Szuka szeroko (±6% wokół `scale`).
 pub fn score_all(db: &Database, img: &GrayImage, scale: f32) -> Vec<Detection> {
+    score_steps(db, img, scale, &WIDE_STEPS)
+}
+
+/// Jak [`score_all`], ale tylko w skalach `scale × steps`.
+pub fn score_steps(db: &Database, img: &GrayImage, scale: f32, steps: &[f32]) -> Vec<Detection> {
     // Lekkie rozmycie jak w prototypie (cv2.GaussianBlur 3x3 ≈ sigma 0.8) – tłumi szum/kompresję.
     let blurred = imageops::blur(img, 0.8);
     let full = Plane::new(&blurred);
@@ -280,34 +294,89 @@ pub fn score_all(db: &Database, img: &GrayImage, scale: f32) -> Vec<Detection> {
     };
 
     let next = AtomicUsize::new(0);
-    let results = Mutex::new(Vec::with_capacity(db.templates.len()));
+    let jobs = db.templates.len() * steps.len();
+    // najlepszy wynik każdego template'u ze wszystkich skal
+    // (score, x, y, skala) najlepszego dopasowania każdego template'u
+    type Best = Option<(f32, usize, usize, f32)>;
+    let best: Mutex<Vec<Best>> = Mutex::new(vec![None; db.templates.len()]);
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
-        .min(db.templates.len().max(1));
+        .min(jobs.max(1));
 
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(t) = db.templates.get(i) else { break };
-                let Some(scaled) = scale_template(&t.image, scale) else {
+                if i >= jobs {
+                    break;
+                }
+                let (ti, si) = (i / steps.len(), i % steps.len());
+                let t = &db.templates[ti];
+                let sc = scale * steps[si];
+                let Some(scaled) = scale_template(&t.image, sc) else {
                     continue;
                 };
                 if let Some((score, x, y)) = best_match(&full, &blurred, &coarse, &scaled) {
-                    results.lock().unwrap().push(Detection {
-                        name: t.name,
-                        score,
-                        x: x as u32,
-                        y: y as u32,
-                    });
+                    let mut b = best.lock().unwrap();
+                    if b[ti].is_none_or(|old| score > old.0) {
+                        b[ti] = Some((score, x, y, sc));
+                    }
                 }
             });
         }
     });
 
+    let results = Mutex::new(
+        best.into_inner()
+            .unwrap()
+            .into_iter()
+            .zip(db.templates.iter())
+            .filter_map(|(m, t)| {
+                m.map(|(score, x, y, scale)| Detection {
+                    name: t.name,
+                    score,
+                    x: x as u32,
+                    y: y as u32,
+                    scale,
+                })
+            })
+            .collect::<Vec<_>>(),
+    );
+
     let mut out = results.into_inner().unwrap();
     out.sort_by(|a, b| b.score.total_cmp(&a.score));
     out
+}
+
+/// Skan z zapamiętywaną skalą: `learned` to poprawka względem `scale` znaleziona wcześniej
+/// (trzymana w pamięci do restartu). Najpierw szukamy wąsko wokół niej; gdy nic nie przejdzie
+/// progu (albo poprawki jeszcze nie ma) – szeroko. Zwraca wyniki i nową poprawkę.
+pub fn scan_adaptive(
+    db: &Database,
+    img: &GrayImage,
+    scale: f32,
+    learned: Option<f32>,
+    threshold: f32,
+) -> (Vec<Detection>, Option<f32>) {
+    let learn = |scores: &[Detection]| -> Option<f32> {
+        let mut r: Vec<f32> = scores
+            .iter()
+            .filter(|d| d.score >= threshold)
+            .map(|d| d.scale / scale)
+            .collect();
+        r.sort_by(f32::total_cmp);
+        r.get(r.len() / 2).copied()
+    };
+    if let Some(l) = learned {
+        let scores = score_steps(db, img, scale * l, &NARROW_STEPS);
+        if let Some(new) = learn(&scores) {
+            return (scores, Some(new));
+        }
+    }
+    let base = scale * learned.unwrap_or(1.0);
+    let scores = score_steps(db, img, base, &WIDE_STEPS);
+    let new = learn(&scores).or(learned);
+    (scores, new)
 }
 
 /// Rumory wykryte z pewnością co najmniej `threshold`, od najlepszego dopasowania.

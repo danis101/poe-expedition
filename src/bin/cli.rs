@@ -81,14 +81,30 @@ fn report(db: &Database, img: &image::GrayImage, monitor_height: u32, a: &Args) 
         let hit = d.score >= matcher::DEFAULT_THRESHOLD;
         if hit || a.all {
             println!(
-                "  {} {:<22} {:.3}  @({},{})",
+                "  {} {:<22} {:.3}  @({},{})  skala {:.3}",
                 if hit { "✔" } else { " " },
                 d.name,
                 d.score,
                 d.x,
-                d.y
+                d.y,
+                d.scale
             );
         }
+    }
+    // jak w aplikacji: kolejny skan z zapamiętaną skalą (wąsko)
+    let (_, learned) = matcher::scan_adaptive(db, img, scale, None, matcher::DEFAULT_THRESHOLD);
+    if let Some(l) = learned {
+        let t = Instant::now();
+        let (again, _) =
+            matcher::scan_adaptive(db, img, scale, Some(l), matcher::DEFAULT_THRESHOLD);
+        let n = again
+            .iter()
+            .filter(|d| d.score >= matcher::DEFAULT_THRESHOLD)
+            .count();
+        println!(
+            "zapamiętana poprawka skali {l:.3}; kolejny skan: {n} trafień w {:.0?}",
+            t.elapsed()
+        );
     }
     let found = scores
         .iter()

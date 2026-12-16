@@ -107,6 +107,8 @@ pub struct App {
     calib_scores: Vec<Detection>,
     calib_multiplier: f32,
     rescoring: bool,
+    /// Poprawka skali znaleziona w trakcie działania (do restartu) – patrz `matcher::scan_adaptive`.
+    learned_scale: Arc<std::sync::Mutex<Option<f32>>>,
     tray: Option<Tray>,
     tray_rx: Receiver<TrayCmd>,
     update: Option<UpdateInfo>,
@@ -177,6 +179,7 @@ impl App {
             last_texture: None,
             calib_scores: Vec::new(),
             rescoring: false,
+            learned_scale: Default::default(),
             tray,
             tray_rx,
             update: None,
@@ -221,12 +224,20 @@ impl App {
         self.status = Status::Scanning;
         let (db, tx, ctx) = (self.db.clone(), self.tx.clone(), ctx.clone());
         let (area, multiplier) = (self.cfg.area, self.cfg.scale_multiplier);
+        let learned = self.learned_scale.clone();
         std::thread::spawn(move || {
             let t = Instant::now();
             let msg = match test_image().unwrap_or_else(|| capture::capture_around_cursor(area)) {
                 Ok(c) => {
-                    let scores =
-                        matcher::score_all(&db, &c.image, scale_for(c.monitor_height, multiplier));
+                    let prev = *learned.lock().unwrap();
+                    let (scores, new) = matcher::scan_adaptive(
+                        &db,
+                        &c.image,
+                        scale_for(c.monitor_height, multiplier),
+                        prev,
+                        matcher::DEFAULT_THRESHOLD,
+                    );
+                    *learned.lock().unwrap() = new;
                     Msg::Scanned {
                         shot: Shot {
                             image: c.image,
@@ -254,6 +265,8 @@ impl App {
             return;
         }
         self.rescoring = true;
+        // ręczna zmiana korekty – zapamiętaną skalę wyznaczamy od nowa
+        *self.learned_scale.lock().unwrap() = None;
         let (db, tx, ctx) = (self.db.clone(), self.tx.clone(), ctx.clone());
         let multiplier = self.cfg.scale_multiplier;
         std::thread::spawn(move || {
