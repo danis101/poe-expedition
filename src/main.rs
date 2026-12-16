@@ -1,7 +1,7 @@
 // Na Windows bez okna konsoli w wersji release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use logbook::{capture, gui};
+use logbook::{capture, gui, single};
 
 fn main() -> eframe::Result {
     // Musi być przed utworzeniem jakiegokolwiek okna.
@@ -16,9 +16,15 @@ fn main() -> eframe::Result {
         std::env::remove_var("WAYLAND_DISPLAY");
     }
 
+    // Tylko jedna kopia programu – kolejne uruchomienie pokazuje okno już działającej.
+    let mut instance = match single::acquire() {
+        single::Start::First(i) => i,
+        single::Start::AlreadyRunning => return Ok(()),
+    };
+
     eframe::run_native(
         "poe-logbook-accumulator",
         gui::native_options(),
-        Box::new(|cc| Ok(Box::new(gui::App::new(cc)))),
+        Box::new(|cc| Ok(Box::new(gui::App::new(cc, &mut instance)))),
     )
 }

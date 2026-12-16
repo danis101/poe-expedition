@@ -15,6 +15,8 @@ pub mod gui;
 #[cfg(feature = "gui")]
 pub mod hotkeys;
 #[cfg(feature = "gui")]
+pub mod single;
+#[cfg(feature = "gui")]
 pub mod tray;
 #[cfg(feature = "gui")]
 pub mod update;

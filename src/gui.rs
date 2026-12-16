@@ -33,6 +33,8 @@ const OVERLAY_WIDTH: f32 = 380.0;
 const OVERLAY_GAP: f32 = 32.0;
 /// Overlay chowa się, gdy kursor odsunie się dalej niż tyle od miejsca skanu (px przy 1440p).
 const HIDE_DISTANCE: f32 = 320.0;
+/// Jak długo widać komunikat „program działa” po starcie.
+const STARTUP_NOTICE: Duration = Duration::from_secs(5);
 /// Jak często sprawdzamy kursor, gdy overlay jest widoczny.
 const CURSOR_POLL: Duration = Duration::from_millis(100);
 
@@ -81,6 +83,8 @@ struct Overlay {
     size: egui::Vec2,
     /// Czy przy następnym przebiegu trzeba ustawić pozycję (np. po zmianie rozmiaru).
     reposition: bool,
+    /// Powiadomienie „program działa” (po starcie do traya) – do kiedy je pokazywać.
+    notice_until: Option<Instant>,
 }
 
 pub struct App {
@@ -120,7 +124,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, instance: &mut crate::single::Instance) -> Self {
         let first_run = crate::config::config_path().is_none_or(|p| !p.exists());
         let cfg = Config::load();
         // Zawsze ciemny motyw – kolory tierów są dobrane pod ciemne tło.
@@ -140,6 +144,12 @@ impl App {
         }
 
         let (tray_tx, tray_rx) = channel();
+        // Ponowne uruchomienie programu = „pokaż okno” (jak z menu traya).
+        let (show_tx, ctx) = (tray_tx.clone(), cc.egui_ctx.clone());
+        instance.listen(move || {
+            let _ = show_tx.send(TrayCmd::Settings);
+            ctx.request_repaint();
+        });
         let ctx = cc.egui_ctx.clone();
         let tray = match tray::spawn(
             cfg.lang,
@@ -194,8 +204,13 @@ impl App {
                 monitor_height: 1080,
                 size: egui::vec2(OVERLAY_WIDTH, 120.0),
                 reposition: false,
+                notice_until: None,
             },
         };
+        // Start prosto do traya łatwo przeoczyć – krótki komunikat w overlayu, że program działa.
+        if !test_mode && !app.main_open {
+            app.show_startup_notice();
+        }
         if test_mode {
             app.start_scan(&cc.egui_ctx);
             match std::env::var("POE_LOGBOOK_TEST_VIEW").as_deref() {
@@ -393,6 +408,7 @@ impl App {
         self.pool.clear();
         self.status = Status::Idle;
         self.overlay.visible = false;
+        self.overlay.notice_until = None;
     }
 
     fn apply_hotkeys(&mut self) {
@@ -432,9 +448,23 @@ impl App {
 
     // ---------------- overlay ----------------
 
+    fn show_startup_notice(&mut self) {
+        let Some((cursor, rect)) = capture::cursor_monitor() else {
+            return;
+        };
+        let o = &mut self.overlay;
+        o.visible = true;
+        o.anchor = cursor.unwrap_or((rect.0 + rect.2 as i32 / 2, rect.1 + rect.3 as i32 / 2));
+        o.monitor_rect = rect;
+        o.monitor_height = rect.3;
+        o.reposition = true;
+        o.notice_until = Some(Instant::now() + STARTUP_NOTICE);
+    }
+
     fn show_overlay(&mut self, shot: &Shot) {
         let o = &mut self.overlay;
         o.visible = true;
+        o.notice_until = None;
         o.anchor = shot.cursor.unwrap_or((
             shot.monitor_rect.0 + shot.monitor_rect.2 as i32 / 2,
             shot.monitor_rect.1 + shot.monitor_rect.3 as i32 / 2,
@@ -453,6 +483,14 @@ impl App {
         self.raise_overlay();
         if std::env::var_os(TEST_IMAGE_ENV).is_some() {
             return; // w trybie testowym overlay zostaje
+        }
+        if let Some(until) = self.overlay.notice_until {
+            // komunikat startowy znika po czasie, nie po ruchu myszy
+            if Instant::now() >= until {
+                self.overlay.visible = false;
+                self.overlay.notice_until = None;
+            }
+            return;
         }
         let Some((x, y)) = capture::cursor_position() else {
             return;
@@ -512,9 +550,26 @@ impl App {
             .stroke(egui::Stroke::new(1.0, Color32::from_rgb(90, 80, 60)))
             .corner_radius(8.0)
             .inner_margin(10.0);
+        let notice = self.overlay.notice_until.is_some();
         let response = frame.show(ui, |ui| {
             ui.set_width(OVERLAY_WIDTH - 20.0);
-            if self.pool.is_empty() {
+            if notice {
+                ui.label(
+                    RichText::new(format!(
+                        "PoE Logbook Accumulator {}",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .size(18.0)
+                    .strong()
+                    .color(Color32::from_rgb(230, 200, 120)),
+                );
+                ui.label(self.t(T::Running));
+                ui.label(
+                    self.t(T::RunningKeys)
+                        .replace("{scan}", &self.cfg.hotkey_scan)
+                        .replace("{reset}", &self.cfg.hotkey_reset),
+                );
+            } else if self.pool.is_empty() {
                 ui.label(
                     RichText::new(self.t(T::NothingDetected))
                         .color(Color32::from_rgb(230, 120, 90)),

@@ -136,6 +136,35 @@ pub fn crop_rect(at: (i32, i32), img: (u32, u32), area: Area) -> (u32, u32, u32,
     (left, top, w, h)
 }
 
+/// Monitor pod kursorem (albo główny, gdy kursor nieznany).
+fn pick_monitor(monitors: &[Monitor], cursor: Option<(i32, i32)>) -> &Monitor {
+    let primary = || monitors.iter().find(|m| m.is_primary().unwrap_or(false));
+    cursor
+        .and_then(|(cx, cy)| {
+            monitors.iter().find(|m| {
+                monitor_rect(m).is_ok_and(|(x, y, w, h)| {
+                    cx >= x && cy >= y && cx < x + w as i32 && cy < y + h as i32
+                })
+            })
+        })
+        .or_else(primary)
+        .unwrap_or(&monitors[0])
+}
+
+/// Prostokąt monitora: x, y, szerokość, wysokość.
+pub type Rect = (i32, i32, u32, u32);
+
+/// Kursor (jeśli znany) i prostokąt monitora pod nim – np. do pokazania overlaya bez skanu.
+pub fn cursor_monitor() -> Option<(Option<(i32, i32)>, Rect)> {
+    let monitors = Monitor::all().ok()?;
+    if monitors.is_empty() {
+        return None;
+    }
+    let cursor = cursor_position();
+    let rect = monitor_rect(pick_monitor(&monitors, cursor)).ok()?;
+    Some((cursor, rect))
+}
+
 /// Przechwytuje obszar `area` wokół kursora (albo cały monitor główny, gdy kursor nieznany).
 pub fn capture_around_cursor(area: Area) -> Result<Capture, CaptureError> {
     let monitors = Monitor::all().map_err(err)?;
@@ -143,22 +172,7 @@ pub fn capture_around_cursor(area: Area) -> Result<Capture, CaptureError> {
         return Err(CaptureError("nie znaleziono żadnego monitora".into()));
     }
     let cursor = cursor_position();
-
-    let monitor = match cursor {
-        Some((cx, cy)) => monitors
-            .iter()
-            .find(|m| {
-                monitor_rect(m).is_ok_and(|(x, y, w, h)| {
-                    cx >= x && cy >= y && cx < x + w as i32 && cy < y + h as i32
-                })
-            })
-            .or_else(|| monitors.iter().find(|m| m.is_primary().unwrap_or(false)))
-            .unwrap_or(&monitors[0]),
-        None => monitors
-            .iter()
-            .find(|m| m.is_primary().unwrap_or(false))
-            .unwrap_or(&monitors[0]),
-    };
+    let monitor = pick_monitor(&monitors, cursor);
     let (mx, my, mw, mh) = monitor_rect(monitor)?;
 
     let full = monitor.capture_image().map_err(err)?;

@@ -75,6 +75,8 @@ pub enum T {
     RumorDesc,
     RestoreOne,
     RestoreAllRumors,
+    Running,
+    RunningKeys,
 }
 
 pub fn tr(lang: Lang, key: T) -> &'static str {
@@ -156,6 +158,10 @@ pub fn tr(lang: Lang, key: T) -> &'static str {
         (Lang::En, Quit) => "Quit",
         (Lang::Pl, TrayFailed) => "Brak ikony w zasobniku – zamknięcie tego okna zakończy program",
         (Lang::En, TrayFailed) => "No tray icon – closing this window quits the app",
+        (Lang::Pl, Running) => "Program działa w tle – ikona jest w zasobniku systemowym (tray).",
+        (Lang::En, Running) => "The app is running in the background – look for its icon in the system tray.",
+        (Lang::Pl, RunningKeys) => "{scan} – skanuj logbook pod kursorem, {reset} – wyczyść",
+        (Lang::En, RunningKeys) => "{scan} – scan the logbook under the cursor, {reset} – clear",
         (Lang::Pl, OverlayHint) => "Overlay pojawia się przy kursorze po skanie i znika, gdy odsuniesz mysz.",
         (Lang::En, OverlayHint) => "The overlay appears next to the cursor after a scan and hides when you move the mouse away.",
         (Lang::Pl, UpdateAvailable) => "Dostępna nowa wersja {new} (masz {cur})",
