@@ -88,7 +88,9 @@ struct Overlay {
 }
 
 pub struct App {
-    /// Wbudowana baza (wzorzec do „przywróć” i do liczenia zmian).
+    /// Baza wbudowana w program – podstawa, na którą nakładamy domyślne oceny z repo.
+    builtin_db: Database,
+    /// Domyślne oceny (wbudowane albo pobrane z repo) – wzorzec do „przywróć” i do liczenia zmian.
     base_db: Arc<Database>,
     /// Baza z naniesionymi zmianami użytkownika – ta służy do oceny.
     db: Arc<Database>,
@@ -119,6 +121,8 @@ pub struct App {
     tray_rx: Receiver<TrayCmd>,
     update: Option<UpdateInfo>,
     update_rx: Receiver<UpdateInfo>,
+    /// Świeżo pobrany `rumors_db.json` z repo.
+    defaults_rx: Receiver<String>,
     main_open: bool,
     overlay: Overlay,
 }
@@ -163,15 +167,25 @@ impl App {
         };
 
         let (update_tx, update_rx) = channel();
+        let (defaults_tx, defaults_rx) = channel();
         if cfg.check_updates {
             spawn_update_checker(update_tx, cc.egui_ctx.clone());
+            spawn_defaults_fetcher(defaults_tx, cc.egui_ctx.clone());
         }
 
-        let base_db = Database::embedded();
+        let builtin_db = Database::embedded();
+        // Ostatnio pobrane domyślne oceny działają od razu, także bez sieci.
+        let base_db = crate::config::rumor_db_cache_path()
+            .filter(|_| cfg.check_updates)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|json| builtin_db.with_defaults(&json))
+            .filter(|(_, n)| *n > 0)
+            .map_or_else(|| builtin_db.clone(), |(db, _)| db);
         let test_mode = std::env::var_os(TEST_IMAGE_ENV).is_some();
         let mut app = Self {
             db: Arc::new(base_db.with_overrides(&cfg.rumor_overrides)),
             base_db: Arc::new(base_db),
+            builtin_db,
             rumors_dirty: false,
             window_tweaked: false,
             x11_window: None,
@@ -197,6 +211,7 @@ impl App {
             tray_rx,
             update: None,
             update_rx,
+            defaults_rx,
             overlay: Overlay {
                 visible: false,
                 anchor: (0, 0),
@@ -366,6 +381,28 @@ impl App {
                 self.update = Some(info);
                 self.main_open = true;
             }
+        }
+    }
+
+    /// Nowe domyślne oceny z repo. Zmiany użytkownika zostają – nakładamy je na nowe oceny.
+    fn handle_defaults(&mut self) {
+        while let Ok(json) = self.defaults_rx.try_recv() {
+            let (base, n) = self.builtin_db.with_defaults(&json);
+            if n == 0 {
+                eprintln!("domyślne oceny z repo: plik bez poprawnych wpisów – pomijam");
+                continue;
+            }
+            if let Some(p) = crate::config::rumor_db_cache_path() {
+                let saved = p
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|_| std::fs::write(&p, &json));
+                if let Err(e) = saved {
+                    eprintln!("zapis domyślnych ocen: {e}");
+                }
+            }
+            self.db = Arc::new(base.with_overrides(&self.cfg.rumor_overrides));
+            self.base_db = Arc::new(base);
         }
     }
 
@@ -1102,6 +1139,7 @@ impl eframe::App for App {
         self.handle_hotkeys(ctx);
         self.handle_tray(ctx);
         self.handle_update();
+        self.handle_defaults();
         self.track_cursor(ctx);
     }
 
@@ -1129,6 +1167,22 @@ fn spawn_update_checker(tx: Sender<UpdateInfo>, ctx: egui::Context) {
             }
             Ok(None) => {}
             Err(e) => eprintln!("sprawdzanie aktualizacji: {e}"),
+        }
+        std::thread::sleep(update::CHECK_INTERVAL);
+    });
+}
+
+/// Wątek pobierający domyślne oceny rumorów z repo: przy starcie i potem co kilka godzin.
+fn spawn_defaults_fetcher(tx: Sender<String>, ctx: egui::Context) {
+    std::thread::spawn(move || loop {
+        match update::fetch_rumor_db() {
+            Ok(json) => {
+                if tx.send(json).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+            Err(e) => eprintln!("pobieranie domyślnych ocen: {e}"),
         }
         std::thread::sleep(update::CHECK_INTERVAL);
     });

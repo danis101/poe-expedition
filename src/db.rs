@@ -23,6 +23,8 @@ pub struct Rumor {
     #[serde(rename = "type")]
     pub kind: Kind,
     pub score: f32,
+    /// W pliku tylko informacyjnie – liczony z oceny (`tier_for_score`).
+    #[serde(default)]
     pub tier: String,
     pub desc: String,
 }
@@ -101,6 +103,35 @@ impl Database {
             rumors,
             templates: Arc::new(templates),
         }
+    }
+
+    /// Kopia bazy z domyślnymi ocenami z innego `rumors_db.json` (np. pobranego z repo).
+    /// Bierze tylko rumory, które mamy w bazie (bez template'u nie da się ich wykryć);
+    /// błędne wpisy są pomijane, a tier zawsze liczy się z oceny. Zwraca liczbę przyjętych
+    /// wpisów – 0 oznacza, że plik nic nie wniósł (np. niepoprawny JSON).
+    pub fn with_defaults(&self, json: &str) -> (Self, usize) {
+        let mut db = self.clone();
+        let Ok(entries) = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(json) else {
+            return (db, 0);
+        };
+        let mut applied = 0;
+        for (name, value) in entries {
+            let Some(r) = db.rumors.get_mut(&name) else {
+                continue;
+            };
+            let Ok(new) = serde_json::from_value::<Rumor>(value) else {
+                continue;
+            };
+            if !new.score.is_finite() {
+                continue;
+            }
+            r.tier = tier_for_score(new.score).to_owned();
+            r.kind = new.kind;
+            r.score = new.score;
+            r.desc = new.desc;
+            applied += 1;
+        }
+        (db, applied)
     }
 
     /// Kopia bazy z naniesionymi zmianami użytkownika. Nazwy spoza bazy są pomijane.

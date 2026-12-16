@@ -56,7 +56,7 @@ pub struct Config {
     pub scale_multiplier: f32,
     pub area: ScanArea,
     pub simple_view: bool,
-    /// Sprawdzanie nowych wersji na GitHubie przy starcie.
+    /// Sprawdzanie nowych wersji i pobieranie domyślnych ocen rumorów z GitHuba.
     pub check_updates: bool,
     /// Własne oceny/typy/opisy rumorów (zmiany względem wbudowanej bazy).
     pub rumor_overrides: BTreeMap<String, RumorOverride>,
@@ -79,6 +79,15 @@ impl Default for Config {
 }
 
 pub fn config_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("config.json"))
+}
+
+/// Ostatnio pobrana z repo baza domyślnych ocen (`assets/rumors_db.json` z gałęzi main).
+pub fn rumor_db_cache_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("rumors_db.json"))
+}
+
+fn config_dir() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -87,7 +96,7 @@ pub fn config_path() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
     }?;
-    Some(base.join(APP_DIR).join("config.json"))
+    Some(base.join(APP_DIR))
 }
 
 impl Config {

@@ -62,7 +62,9 @@ Settings are stored in:
 
 ## Tier system
 
-Every rumour has a score (1–6) in [`assets/rumors_db.json`](assets/rumors_db.json). The logbook tier depends on the number of rumours and their average score:
+Every rumour has a score (1–6) in [`assets/rumors_db.json`](assets/rumors_db.json). With *Check for updates* on, the program downloads this file from the `main` branch at start-up (and every few hours) and uses it as the default ratings, so rating changes reach everyone without a new release. The last downloaded copy is kept next to `config.json`; offline, the copy built into the program is used. Your own edits from the **Rumours** tab are always applied on top and are never overwritten.
+
+The logbook tier depends on the number of rumours and their average score:
 
 | Tier | Requirement |
 |------|-------------|

@@ -67,14 +67,14 @@
     },
     "Reflective Waters": {
         "type": "unique",
-        "score": 4,
-        "tier": "A",
+        "score": 3,
+        "tier": "B",
         "desc": "Lake of Kalandra [Ring Bases]"
     },
     "All that Glitters": {
         "type": "unique",
-        "score": 4,
-        "tier": "A",
+        "score": 3,
+        "tier": "B",
         "desc": "Castaway [Gold]"
     },
     "Almost paradise": {

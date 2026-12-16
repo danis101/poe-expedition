@@ -42,28 +42,44 @@ struct Release {
     prerelease: bool,
 }
 
-/// Pyta GitHuba o najnowsze wydanie. `Ok(None)` = brak nowszej wersji.
-pub fn check() -> Result<Option<UpdateInfo>, String> {
-    // ring wystarcza do jednego zapytania HTTPS (bez algorytmów post-kwantowych – tu bez znaczenia)
+/// Domyślne oceny rumorów – plik z gałęzi main, więc zmiana ocen nie wymaga nowego wydania.
+pub const RUMOR_DB_URL: &str = concat!(
+    "https://raw.githubusercontent.com/",
+    "danis101/poe-expedition",
+    "/main/assets/rumors_db.json"
+);
+
+fn get(url: &str, accept: &str) -> Result<String, String> {
+    // ring wystarcza do zapytań HTTPS (bez algorytmów post-kwantowych – tu bez znaczenia)
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
         .into();
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let body = agent
-        .get(&url)
+    agent
+        .get(url)
         .header(
             "User-Agent",
             concat!("poe-logbook-accumulator/", env!("CARGO_PKG_VERSION")),
         )
-        .header("Accept", "application/vnd.github+json")
+        .header("Accept", accept)
         .call()
         .map_err(|e| e.to_string())?
         .body_mut()
         .read_to_string()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+/// Pobiera aktualną bazę domyślnych ocen z repo (surowy JSON, sprawdzany przy nakładaniu).
+pub fn fetch_rumor_db() -> Result<String, String> {
+    get(RUMOR_DB_URL, "application/json")
+}
+
+/// Pyta GitHuba o najnowsze wydanie. `Ok(None)` = brak nowszej wersji.
+pub fn check() -> Result<Option<UpdateInfo>, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let body = get(&url, "application/vnd.github+json")?;
     let release: Release = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     if release.draft || release.prerelease || !is_newer(&release.tag_name, CURRENT_VERSION) {
         return Ok(None);
