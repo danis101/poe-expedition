@@ -1,6 +1,6 @@
 # PoE Logbook Accumulator
 
-A small overlay tool for **Path of Exile 2 Expedition**. Hover a logbook in game, press a hotkey, and it reads the **Island Rumours** from the tooltip and rates the whole logbook, so you can decide at a glance whether it is worth running.
+A small overlay tool for **Path of Exile 2 Expedition**. Hover a chart area (the ship icon) in game, press a hotkey, and it reads the **Island Rumours** from the tooltip and rates the whole logbook, so you can decide at a glance whether it is worth running.
 
 > **2.0 is a full rewrite.** The tool is now a single small native app (written in Rust) for **Windows and Linux**. It has no Python, no installer and no console window.
 
@@ -18,7 +18,7 @@ Each release includes `SHA256SUMS.txt`. Every binary is built from this reposito
 ## How it works
 
 1. Start the app. It sits in the **system tray**.
-2. In game, hover a logbook so its **Uncharted Waters / Island Rumours** tooltip is visible.
+2. In game, hover a chart area (the ship icon) so its **Uncharted Waters / Island Rumours** tooltip is visible.
 3. Press **F11**. An overlay with the rating appears next to your cursor:
    - the **logbook tier** (S+ … D), the number of rumours and the average score,
    - rumours grouped into **maps / unique islands / bosses**, each with its own tier and destination.
