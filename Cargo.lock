@@ -3078,7 +3078,7 @@ dependencies = [
 
 [[package]]
 name = "poe-logbook-accumulator"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "eframe",
  "global-hotkey",
