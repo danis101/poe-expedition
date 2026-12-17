@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{Kind, RumorOverride};
 use crate::i18n::Lang;
+use crate::prices::PriceUnit;
 
 const APP_DIR: &str = "poe-logbook-accumulator";
 
@@ -51,6 +52,10 @@ pub struct Config {
     pub lang: Lang,
     pub hotkey_scan: String,
     pub hotkey_reset: String,
+    /// Pricecheck nagród z panelu „Runeshape Combinations” (beta).
+    pub hotkey_price: String,
+    /// Waluta cen w pricechecku.
+    pub price_unit: PriceUnit,
     pub priority: Kind,
     /// Ręczna korekta skali template'ów (1.0 = brak), np. pod skalę UI w grze.
     pub scale_multiplier: f32,
@@ -68,6 +73,8 @@ impl Default for Config {
             lang: Lang::default(),
             hotkey_scan: "F11".into(),
             hotkey_reset: DEFAULT_RESET_HOTKEY.into(),
+            hotkey_price: "F8".into(),
+            price_unit: PriceUnit::Chaos,
             priority: Kind::Map,
             scale_multiplier: 1.0,
             area: ScanArea::default(),
@@ -85,6 +92,16 @@ pub fn config_path() -> Option<PathBuf> {
 /// Ostatnio pobrana z repo baza domyślnych ocen (`assets/rumors_db.json` z gałęzi main).
 pub fn rumor_db_cache_path() -> Option<PathBuf> {
     Some(config_dir()?.join("rumors_db.json"))
+}
+
+/// Ostatni obraz przeczytany przez pricecheck (do zgłaszania błędów odczytu).
+pub fn price_debug_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("pricecheck_last.png"))
+}
+
+/// Ostatnio pobrane ceny z poe.ninja (pricecheck).
+pub fn prices_cache_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("prices.json"))
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -119,6 +136,9 @@ impl Config {
         }
         if !hotkey_allowed(&cfg.hotkey_reset) {
             cfg.hotkey_reset = defaults.hotkey_reset;
+        }
+        if !hotkey_allowed(&cfg.hotkey_price) {
+            cfg.hotkey_price = defaults.hotkey_price;
         }
         cfg
     }

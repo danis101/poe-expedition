@@ -1,0 +1,574 @@
+//! Czytanie nagród z panelu „Runeshape Combinations” (pricecheck, beta).
+//!
+//! Nagrody są pisane zwykłą drukowaną czcionką, więc zamiast szablonu całej linii (jak przy
+//! rumorach) mamy wzory pojedynczych znaków (`assets/glyphs`, wycięte z ekranu 1440p):
+//! 1. jasne paski pergaminu = wiersze nagród; tekst jest w nich ciemny i wyrównany do prawej,
+//! 2. tekst dzielimy na znaki po pustych kolumnach i każdy porównujemy ze wzorami (NCC),
+//!    sklejając kawałki, gdy litera się rozpadła (np. „m” → „n” + „)”),
+//! 3. odczyt dopasowujemy do listy znanych nazw (poe.ninja) – pojedyncze błędne litery nie szkodzą.
+//!
+//! Obraz musi być w skali 1440p (patrz [`normalize`]).
+
+use image::{imageops, imageops::FilterType, RgbImage};
+
+include!(concat!(env!("OUT_DIR"), "/glyphs.rs"));
+
+/// Piksel tekstu: jasność poniżej tej wartości (i mało koloru).
+const DARK: u8 = 120;
+/// Maksymalne nasycenie piksela tekstu (odsiewa kolorowe ramki ikon).
+const MAX_SAT: u8 = 60;
+/// Przerwa (px) większa niż to oddziela słowa od ikon.
+const WORD_GAP: usize = 14;
+/// Przerwa (px) większa niż to między znakami = spacja.
+const SPACE_GAP: usize = 5;
+/// Kara za sklejanie kawałków w jedną literę (inaczej „lt” → „h”).
+const MERGE_PENALTY: f32 = 0.8;
+/// Minimalne podobieństwo odczytu do nazwy, żeby uznać dopasowanie.
+pub const MIN_CONF: f32 = 0.65;
+
+/// Nagrody bez konkretnego przedmiotu – rozpoznajemy, ale nie mają ceny.
+pub const GENERIC: &[&str] = &[
+    "Unique Ring",
+    "Unique Belt",
+    "Unique Amulet",
+    "Unique Jewellery",
+    "Unique Jewel",
+    "Unique Weapon",
+    "Unique Armour",
+    "Unique Helmet",
+    "Unique Gloves",
+    "Unique Boots",
+    "Unique Body Armour",
+    "Unique Shield",
+    "Unique Flask",
+    "Unique Charm",
+    "Rare Unique Item",
+];
+/// Wiersze, które pomijamy (jeszcze nieodkryte).
+pub const SKIP: &[&str] = &["Undiscovered"];
+
+struct Glyph {
+    ch: char,
+    w: usize,
+    h: usize,
+    /// „Tusz”: 255 − jasność.
+    ink: Vec<f32>,
+}
+
+pub struct Alphabet {
+    glyphs: Vec<Glyph>,
+}
+
+fn char_of(dir: &str) -> Option<char> {
+    let (kind, rest) = dir.split_once('_').unwrap_or((dir, ""));
+    match kind {
+        "upper" | "lower" | "digit" => rest.chars().next(),
+        _ => match dir {
+            "apostrophe" => Some('\''),
+            "paren_open" => Some('('),
+            "paren_close" => Some(')'),
+            "hyphen" => Some('-'),
+            "comma" => Some(','),
+            "dot" => Some('.'),
+            "colon" => Some(':'),
+            "percent" => Some('%'),
+            "plus" => Some('+'),
+            _ => None,
+        },
+    }
+}
+
+impl Alphabet {
+    pub fn embedded() -> Self {
+        let glyphs = GLYPHS
+            .iter()
+            .filter_map(|(dir, bytes)| {
+                let ch = char_of(dir)?;
+                let img = image::load_from_memory(bytes).ok()?.to_luma8();
+                Some(Glyph {
+                    ch,
+                    w: img.width() as usize,
+                    h: img.height() as usize,
+                    ink: img.as_raw().iter().map(|&v| 255.0 - v as f32).collect(),
+                })
+            })
+            .collect();
+        Self { glyphs }
+    }
+
+    pub fn len(&self) -> usize {
+        self.glyphs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.glyphs.is_empty()
+    }
+}
+
+/// Szerokość obszaru z panelem (px przy 1440p): panel otwiera się przy lewej krawędzi ekranu.
+pub const PANEL_WIDTH: u32 = 820;
+
+/// Zrzut (cały monitor albo już wycinek) → lewa część z panelem, w skali 1440p.
+pub fn prepare(img: &RgbImage, scale: f32) -> RgbImage {
+    let w = ((PANEL_WIDTH as f32 * scale) as u32).min(img.width());
+    let left = imageops::crop_imm(img, 0, 0, w, img.height()).to_image();
+    normalize(&left, scale)
+}
+
+/// Przeskalowanie zrzutu do 1440p. `scale` = jak dla template'ów (`scale_for`).
+pub fn normalize(img: &RgbImage, scale: f32) -> RgbImage {
+    if (scale - 1.0).abs() < 0.01 {
+        return img.clone();
+    }
+    let w = (img.width() as f32 / scale).round().max(1.0) as u32;
+    let h = (img.height() as f32 / scale).round().max(1.0) as u32;
+    imageops::resize(img, w, h, FilterType::Lanczos3)
+}
+
+/// Prosta macierz bajtów (wiersz po wierszu).
+struct Plane {
+    w: usize,
+    h: usize,
+    gray: Vec<u8>,
+    sat: Vec<u8>,
+}
+
+impl Plane {
+    fn new(img: &RgbImage) -> Self {
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let mut gray = Vec::with_capacity(w * h);
+        let mut sat = Vec::with_capacity(w * h);
+        for p in img.pixels() {
+            let [r, g, b] = p.0;
+            // jak PIL „L”: ITU-R 601-2
+            gray.push(((r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000) as u8);
+            sat.push(r.max(g).max(b) - r.min(g).min(b));
+        }
+        Self { w, h, gray, sat }
+    }
+    #[inline]
+    fn g(&self, x: usize, y: usize) -> u8 {
+        self.gray[y * self.w + x]
+    }
+    #[inline]
+    fn ink(&self, x: usize, y: usize) -> bool {
+        let i = y * self.w + x;
+        self.gray[i] < DARK && self.sat[i] < MAX_SAT
+    }
+}
+
+/// Zakresy [a, b) z `true`, z łączeniem dziur o długości ≤ `max_gap`.
+fn runs(mask: &[bool], min_len: usize, max_gap: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(usize, usize)> = None;
+    for (i, &v) in mask.iter().enumerate() {
+        if !v {
+            continue;
+        }
+        cur = match cur {
+            Some((a, prev)) if i - prev - 1 <= max_gap => Some((a, i)),
+            Some((a, prev)) => {
+                if prev + 1 - a >= min_len {
+                    out.push((a, prev + 1));
+                }
+                Some((i, i))
+            }
+            None => Some((i, i)),
+        };
+    }
+    if let Some((a, prev)) = cur {
+        if prev + 1 - a >= min_len {
+            out.push((a, prev + 1));
+        }
+    }
+    out
+}
+
+fn percentile(v: &mut [u8], p: f32) -> f32 {
+    v.sort_unstable();
+    // jak numpy (interpolacja liniowa)
+    let pos = p / 100.0 * (v.len() - 1) as f32;
+    let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
+    v[lo] as f32 + (v[hi] as f32 - v[lo] as f32) * (pos - lo as f32)
+}
+
+/// Pionowe zakresy jasnych pasków pergaminu (mierzone na prawej części obrazu).
+fn strips(p: &Plane) -> Vec<(usize, usize)> {
+    let (x0, x1) = ((p.w as f32 * 0.6) as usize, p.w.saturating_sub(20));
+    if x1 <= x0 {
+        return Vec::new();
+    }
+    let mut row = vec![0u8; x1 - x0];
+    let bright: Vec<bool> = (0..p.h)
+        .map(|y| {
+            row.copy_from_slice(&p.gray[y * p.w + x0..y * p.w + x1]);
+            percentile(&mut row, 75.0) > 150.0
+        })
+        .collect();
+    runs(&bright, 24, 1)
+}
+
+/// Prawy koniec paska: idąc od środka w prawo, pierwsze 3 kolumny z rzędu ciemniejsze niż pergamin.
+fn right_limit(p: &Plane, y0: usize, y1: usize) -> usize {
+    let mut col = vec![0u8; y1 - y0];
+    let med: Vec<f32> = (0..p.w)
+        .map(|x| {
+            for (i, y) in (y0..y1).enumerate() {
+                col[i] = p.g(x, y);
+            }
+            percentile(&mut col, 50.0)
+        })
+        .collect();
+    let mut x = (p.w as f32 * 0.6) as usize;
+    while x + 3 < p.w {
+        if med[x..x + 3].iter().all(|&v| v < 140.0) {
+            return x;
+        }
+        x += 1;
+    }
+    p.w
+}
+
+/// Wiersz tekstu: maska tuszu i szary wycinek (wys. × szer.), oba w skali 1440p.
+pub struct Line {
+    w: usize,
+    h: usize,
+    mask: Vec<bool>,
+    gray: Vec<u8>,
+    /// Położenie w obrazie: (x0, y0, x1, y1).
+    pub rect: (usize, usize, usize, usize),
+}
+
+fn text_line(p: &Plane, y0: usize, y1: usize) -> Option<Line> {
+    if y1 <= y0 + 4 {
+        return None;
+    }
+    let x_end = right_limit(p, y0, y1).saturating_sub(2);
+    let bh = y1 - y0;
+    let ink = |x: usize, y: usize| p.ink(x, y0 + y);
+
+    // pas wysokości tekstu z prawego końca (tam zawsze jest tekst)
+    let tail0 = x_end.saturating_sub(120);
+    let row_sum: Vec<usize> = (0..bh)
+        .map(|y| (tail0..x_end).filter(|&x| ink(x, y)).count())
+        .collect();
+    let rows = runs(&row_sum.iter().map(|&s| s > 0).collect::<Vec<_>>(), 1, 3);
+    let &(ra, rb) = rows
+        .iter()
+        .max_by_key(|(a, b)| row_sum[*a..*b].iter().sum::<usize>())?;
+    let (lo, hi) = (ra.saturating_sub(6), (rb + 6).min(bh));
+
+    // ramka ikony = ciemna pionowa linia ≥ 30 px (żaden znak tekstu nie jest tak wysoki)
+    let mut start = 0;
+    for x in 0..x_end.saturating_sub(60) {
+        let mut run = 0;
+        for y in 0..bh {
+            if p.g(x, y0 + y) < 150 {
+                run += 1;
+                if run >= 30 {
+                    start = x + 1;
+                    break;
+                }
+            } else {
+                run = 0;
+            }
+        }
+    }
+    if start >= x_end {
+        return None;
+    }
+    let cols: Vec<bool> = (start..x_end)
+        .map(|x| (lo..hi).any(|y| ink(x, y)))
+        .collect();
+    let groups = runs(&cols, 1, WORD_GAP);
+    let &(mut x0, x1) = groups.last()?;
+    for &(a, b) in groups.iter().rev().skip(1) {
+        if x0 - b > 40 {
+            break;
+        }
+        x0 = a;
+    }
+    let (x0, x1) = (x0 + start, x1 + start);
+
+    let used: Vec<bool> = (lo..hi).map(|y| (x0..x1).any(|x| ink(x, y))).collect();
+    let r = runs(&used, 1, 3);
+    let (a, b) = (r.first()?.0, r.last()?.1);
+    let (a, b) = (lo + a.saturating_sub(1), (lo + b + 1).min(hi));
+
+    let (w, h) = (x1 - x0, b - a);
+    let mut mask = Vec::with_capacity(w * h);
+    let mut gray = Vec::with_capacity(w * h);
+    for y in a..b {
+        for x in x0..x1 {
+            mask.push(ink(x, y));
+            gray.push(p.g(x, y0 + y));
+        }
+    }
+    let mut line = Line {
+        w,
+        h,
+        mask,
+        gray,
+        rect: (x0, y0 + a, x1, y0 + b),
+    };
+    line.remove_underline();
+    Some(line)
+}
+
+impl Line {
+    /// Podkreślenie (np. „Unique”) skleja litery – czyścimy wiersze z długim ciągiem tuszu.
+    fn remove_underline(&mut self) {
+        let mut sorted = self.gray.clone();
+        let bg = percentile(&mut sorted, 50.0) as u8;
+        for y in self.h / 2..self.h {
+            let row = &self.mask[y * self.w..(y + 1) * self.w];
+            if let Some(&(a, b)) = runs(row, 25, 0).iter().max_by_key(|(a, b)| b - a) {
+                for x in a..b {
+                    self.mask[y * self.w + x] = false;
+                    self.gray[y * self.w + x] = bg;
+                }
+            }
+        }
+    }
+
+    /// Znaki jako zakresy kolumn rozdzielone pustymi kolumnami.
+    fn segments(&self) -> Vec<(usize, usize)> {
+        let cols: Vec<bool> = (0..self.w)
+            .map(|x| (0..self.h).any(|y| self.mask[y * self.w + x]))
+            .collect();
+        runs(&cols, 1, 0)
+    }
+
+    /// Wycinek tuszu kolumn [a, b).
+    fn ink(&self, a: usize, b: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity((b - a) * self.h);
+        for y in 0..self.h {
+            for x in a..b {
+                out.push(255.0 - self.gray[y * self.w + x] as f32);
+            }
+        }
+        out
+    }
+}
+
+/// Wiersze tekstu nagród na obrazie (w skali 1440p).
+pub fn find_lines(img: &RgbImage) -> Vec<Line> {
+    let p = Plane::new(img);
+    strips(&p)
+        .into_iter()
+        // krawędzie pergaminu są postrzępione i ciemne – nie należą do tekstu
+        .filter_map(|(y0, y1)| text_line(&p, y0 + 3, y1.saturating_sub(3)))
+        .collect()
+}
+
+/// Podobieństwo wycinka i wzoru: najlepsza znormalizowana korelacja po małych przesunięciach
+/// (w poziomie w obrębie szerokości, w pionie ±1 px – z zawijaniem jak `np.roll` w prototypie).
+fn score(a: &[f32], aw: usize, ah: usize, g: &Glyph) -> f32 {
+    let h = ah.min(g.h);
+    let w = aw.max(g.w) + 2;
+    let ob = (w - g.w) / 2;
+    let n = (w * h) as f32;
+    // wzór na płótnie (stały dla wszystkich przesunięć wycinka)
+    let mut best = -1.0f32;
+    for dy in [-1i32, 0, 1] {
+        let mut cb = vec![0f32; w * h];
+        for y in 0..h {
+            let sy = (y as i32 - dy).rem_euclid(h as i32) as usize;
+            cb[y * w + ob..y * w + ob + g.w].copy_from_slice(&g.ink[sy * g.w..sy * g.w + g.w]);
+        }
+        let mb = cb.iter().sum::<f32>() / n;
+        let vb: f32 = cb.iter().map(|v| (v - mb) * (v - mb)).sum();
+        let sa: f32 = (0..h).flat_map(|y| &a[y * aw..y * aw + aw]).sum();
+        let ma = sa / n;
+        let va: f32 = (0..h)
+            .flat_map(|y| &a[y * aw..y * aw + aw])
+            .map(|v| (v - ma) * (v - ma))
+            .sum::<f32>()
+            + ((w - aw) * h) as f32 * ma * ma;
+        let d = (va * vb).sqrt();
+        if d <= 0.0 {
+            continue;
+        }
+        let sum_b: f32 = cb.iter().sum();
+        for ox in 0..=(w - aw) {
+            // Σ (a−ma)(b−mb) = Σ a·b − ma·Σb (bo Σ(b−mb) = 0, a poza wycinkiem = 0)
+            let mut ab = 0f32;
+            for y in 0..h {
+                let ra = &a[y * aw..y * aw + aw];
+                let rb = &cb[y * w + ox..y * w + ox + aw];
+                ab += ra.iter().zip(rb).map(|(x, y)| x * y).sum::<f32>();
+            }
+            let cov = ab - ma * sum_b;
+            best = best.max(cov / d);
+        }
+    }
+    best
+}
+
+fn best_char(seg: &[f32], w: usize, h: usize, alphabet: &Alphabet) -> (f32, char) {
+    alphabet
+        .glyphs
+        .iter()
+        .filter(|g| g.w.abs_diff(w) <= 4)
+        .map(|g| (score(seg, w, h, g), g.ch))
+        .fold((-1.0, '?'), |acc, x| if x.0 > acc.0 { x } else { acc })
+}
+
+/// Odczyt wiersza. Podział na znaki z łączeniem kawałków: wybieramy podział o najwyższej sumie
+/// (podobieństwo × szerokość), sklejenie musi się wyraźnie opłacić.
+pub fn read_line(line: &Line, alphabet: &Alphabet) -> String {
+    const MAX_MERGE: usize = 3;
+    let segs = line.segments();
+    let n = segs.len();
+    let mut best: Vec<Option<(f32, String)>> = vec![None; n + 1];
+    best[0] = Some((0.0, String::new()));
+    for i in 0..n {
+        let Some((base, text)) = best[i].clone() else {
+            continue;
+        };
+        for k in 1..=MAX_MERGE {
+            let j = i + k;
+            if j > n {
+                break;
+            }
+            // nie łączymy przez spację
+            if k > 1 && segs[j - 1].0 - segs[j - 2].1 > 3 {
+                break;
+            }
+            let (a, b) = (segs[i].0, segs[j - 1].1);
+            let (sc, ch) = best_char(&line.ink(a, b), b - a, line.h, alphabet);
+            let gain = sc * (b - a) as f32 * if k > 1 { MERGE_PENALTY } else { 1.0 };
+            let mut t = text.clone();
+            if i > 0 && a - segs[i - 1].1 > SPACE_GAP {
+                t.push(' ');
+            }
+            t.push(ch);
+            if best[j].as_ref().is_none_or(|(s, _)| base + gain > *s) {
+                best[j] = Some((base + gain, t));
+            }
+        }
+    }
+    best[n].take().map(|(_, t)| t).unwrap_or_default()
+}
+
+/// Odczytany wiersz i jego położenie (x0, y0, x1, y1) w obrazie z [`prepare`] (skala 1440p).
+pub struct PanelLine {
+    pub text: String,
+    pub rect: (usize, usize, usize, usize),
+}
+
+/// Odczyt wszystkich wierszy (równolegle).
+pub fn read_panel(img: &RgbImage, alphabet: &Alphabet) -> Vec<PanelLine> {
+    let lines = find_lines(img);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = lines
+            .iter()
+            .map(|l| s.spawn(move || read_line(l, alphabet)))
+            .collect();
+        handles
+            .into_iter()
+            .zip(&lines)
+            .map(|(h, l)| PanelLine {
+                text: h.join().unwrap_or_default(),
+                rect: l.rect,
+            })
+            .collect()
+    })
+}
+
+/// „3x Regal Orb” → (Some(3), „Regal Orb”). Bez przedrostka – ilość 1 (np. „Unique Ring”).
+/// Nierozpoznana cyfra – `None` (lepiej pokazać „?x” niż zaniżyć cenę).
+pub fn split_quantity(raw: &str) -> (Option<u32>, &str) {
+    let t = raw.trim();
+    if let Some((head, rest)) = t.split_once(' ') {
+        let head_chars: Vec<char> = head.chars().collect();
+        if (2..=3).contains(&head_chars.len()) && matches!(head_chars.last(), Some('x' | 'X')) {
+            let num: String = head_chars[..head_chars.len() - 1].iter().collect();
+            return (num.parse().ok(), rest.trim());
+        }
+    }
+    (Some(1), t)
+}
+
+/// Podobieństwo napisów jak `difflib.SequenceMatcher.ratio()` (2·M / (|a|+|b|)).
+pub fn similarity(a: &str, b: &str) -> f32 {
+    fn matches(a: &[char], b: &[char]) -> usize {
+        let (mut bi, mut bj, mut bk) = (0, 0, 0);
+        let mut prev = vec![0usize; b.len() + 1];
+        for (i, ca) in a.iter().enumerate() {
+            let mut cur = vec![0usize; b.len() + 1];
+            for (j, cb) in b.iter().enumerate() {
+                if ca == cb {
+                    cur[j + 1] = prev[j] + 1;
+                    if cur[j + 1] > bk {
+                        (bi, bj, bk) = (i + 1 - cur[j + 1], j + 1 - cur[j + 1], cur[j + 1]);
+                    }
+                }
+            }
+            prev = cur;
+        }
+        if bk == 0 {
+            return 0;
+        }
+        bk + matches(&a[..bi], &b[..bj]) + matches(&a[bi + bk..], &b[bj + bk..])
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    2.0 * matches(&a, &b) as f32 / (a.len() + b.len()) as f32
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RewardName {
+    /// Przedmiot z listy cen.
+    Item(String),
+    /// Nagroda ogólna (np. „Unique Ring”) – bez ceny.
+    Generic(String),
+    /// Nie udało się dopasować – surowy odczyt.
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reward {
+    pub quantity: Option<u32>,
+    pub name: RewardName,
+    pub confidence: f32,
+    pub raw: String,
+}
+
+/// Dopasowuje odczyt do znanych nazw. `None` = wiersz do pominięcia („Undiscovered”).
+pub fn resolve<'a>(raw: &str, items: impl IntoIterator<Item = &'a str>) -> Option<Reward> {
+    let (quantity, rest) = split_quantity(raw);
+    // okruchy z ikon albo krawędzi paska (np. pojedynczy „'”) – to nie jest nagroda
+    if rest.chars().filter(|c| c.is_alphanumeric()).count() < 3 {
+        return None;
+    }
+    let mut best = ("", 0.0f32, 0u8);
+    for (kind, name) in items
+        .into_iter()
+        .map(|n| (0u8, n))
+        .chain(GENERIC.iter().map(|n| (1u8, *n)))
+        .chain(SKIP.iter().map(|n| (2u8, *n)))
+    {
+        let s = similarity(rest, name);
+        if s > best.1 {
+            best = (name, s, kind);
+        }
+    }
+    let (name, confidence, kind) = best;
+    if kind == 2 && confidence >= MIN_CONF {
+        return None;
+    }
+    let name = match kind {
+        _ if confidence < MIN_CONF => RewardName::Unknown(rest.to_owned()),
+        0 => RewardName::Item(name.to_owned()),
+        _ => RewardName::Generic(name.to_owned()),
+    };
+    Some(Reward {
+        quantity,
+        name,
+        confidence,
+        raw: raw.to_owned(),
+    })
+}

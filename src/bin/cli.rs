@@ -1,6 +1,7 @@
 //! Tymczasowe CLI szkieletu (GUI przyjdzie później):
 //!   poe-logbook scan <obraz.png> [--height H] [--multiplier M] [--priority map|unique|boss] [--all]
 //!   poe-logbook capture [--out zrzut.png] [--multiplier M] [--priority ...]
+//!   poe-logbook price <panel.png> [--height H] [--multiplier M]   (pricecheck, beta)
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -155,7 +156,63 @@ fn run() -> Result<(), String> {
             }
             report(&db, &c.image, a.height.unwrap_or(c.monitor_height), &a);
         }
+        "price" => {
+            let path = a.path.as_deref().ok_or("price wymaga ścieżki do obrazu")?;
+            let img = image::open(path)
+                .map_err(|e| format!("{path}: {e}"))?
+                .to_rgb8();
+            price(&img, a.height.unwrap_or(1440), a.multiplier)?;
+        }
         o => return Err(format!("nieznana komenda: {o}")),
+    }
+    Ok(())
+}
+
+/// Odczyt panelu nagród i ceny. Bez --height zakładamy wycinek z ekranu 1440p.
+fn price(img: &image::RgbImage, monitor_height: u32, multiplier: f32) -> Result<(), String> {
+    use logbook::{prices, reward};
+    #[cfg(feature = "gui")]
+    let table = prices::current(None)?;
+    #[cfg(not(feature = "gui"))]
+    let table = prices::load_cache().ok_or("brak zapisanych cen")?;
+    let alphabet = reward::Alphabet::embedded();
+    let t = Instant::now();
+    let img = reward::prepare(img, scale_for(monitor_height, multiplier));
+    let raws = reward::read_panel(&img, &alphabet);
+    println!(
+        "liga {}, {} cen, {} wzorów liter, odczyt {:.0?}",
+        table.league,
+        table.items.len(),
+        alphabet.len(),
+        t.elapsed()
+    );
+    for line in raws {
+        let raw = line.text;
+        let Some(r) = reward::resolve(&raw, table.names()) else {
+            println!("  (pominięty) {raw:?}");
+            continue;
+        };
+        let qty = r.quantity.map_or("?".to_owned(), |q| q.to_string());
+        let (name, price) = match &r.name {
+            reward::RewardName::Item(n) => {
+                let unit = table.items[n];
+                let total = r.quantity.map(|q| table.format(unit * q as f32));
+                (
+                    n.clone(),
+                    format!(
+                        "{} / szt.  razem {}",
+                        table.format(unit),
+                        total.unwrap_or("?".into())
+                    ),
+                )
+            }
+            reward::RewardName::Generic(n) => (n.clone(), "bez ceny".into()),
+            reward::RewardName::Unknown(n) => (format!("? {n}"), "nie rozpoznano".into()),
+        };
+        println!(
+            "  {qty}x {name:<40} {price}   [{raw:?} {:.2}]",
+            r.confidence
+        );
     }
     Ok(())
 }

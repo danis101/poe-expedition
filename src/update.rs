@@ -49,7 +49,7 @@ pub const RUMOR_DB_URL: &str = concat!(
     "/main/assets/rumors_db.json"
 );
 
-fn get(url: &str, accept: &str) -> Result<String, String> {
+pub(crate) fn get(url: &str, accept: &str) -> Result<String, String> {
     // ring wystarcza do zapytań HTTPS (bez algorytmów post-kwantowych – tu bez znaczenia)
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

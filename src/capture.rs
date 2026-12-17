@@ -201,6 +201,36 @@ pub fn capture_around_cursor(area: Area) -> Result<Capture, CaptureError> {
     })
 }
 
+/// Zrzut lewej części monitora pod kursorem (tam otwiera się panel „Runeshape Combinations”),
+/// w kolorze – kolor pomaga odsiać ramki ikon od tekstu.
+pub struct PanelCapture {
+    pub image: image::RgbImage,
+    pub monitor_height: u32,
+    pub cursor: Option<(i32, i32)>,
+    pub monitor_rect: Rect,
+}
+
+pub fn capture_panel() -> Result<PanelCapture, CaptureError> {
+    let monitors = Monitor::all().map_err(err)?;
+    if monitors.is_empty() {
+        return Err(CaptureError("nie znaleziono żadnego monitora".into()));
+    }
+    let cursor = cursor_position();
+    let monitor = pick_monitor(&monitors, cursor);
+    let rect = monitor_rect(monitor)?;
+    let full = monitor.capture_image().map_err(err)?;
+    let (iw, ih) = full.dimensions();
+    let w = ((crate::reward::PANEL_WIDTH as f32 * ih as f32 / crate::BASE_HEIGHT) as u32).min(iw);
+    let image = image::DynamicImage::ImageRgba8(imageops::crop_imm(&full, 0, 0, w, ih).to_image())
+        .to_rgb8();
+    Ok(PanelCapture {
+        image,
+        monitor_height: ih,
+        cursor,
+        monitor_rect: rect,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

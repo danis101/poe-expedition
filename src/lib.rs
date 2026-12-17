@@ -6,6 +6,8 @@ pub mod db;
 pub mod eval;
 pub mod i18n;
 pub mod matcher;
+pub mod prices;
+pub mod reward;
 
 #[cfg(feature = "capture")]
 pub mod capture;

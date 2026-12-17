@@ -11,12 +11,14 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 pub enum Action {
     Scan,
     Reset,
+    Price,
 }
 
 pub struct Hotkeys {
     manager: GlobalHotKeyManager,
     scan: Option<HotKey>,
     reset: Option<HotKey>,
+    price: Option<HotKey>,
     events: Receiver<u32>,
 }
 
@@ -37,13 +39,17 @@ impl Hotkeys {
             manager,
             scan: None,
             reset: None,
+            price: None,
             events,
         })
     }
 
     /// Rejestruje skróty od nowa. Błąd = skróty (oddzielone przecinkami), których nie udało się ustawić.
-    pub fn set(&mut self, scan: &str, reset: &str) -> Result<(), String> {
-        for hk in [self.scan.take(), self.reset.take()].into_iter().flatten() {
+    pub fn set(&mut self, scan: &str, reset: &str, price: &str) -> Result<(), String> {
+        for hk in [self.scan.take(), self.reset.take(), self.price.take()]
+            .into_iter()
+            .flatten()
+        {
             let _ = self.manager.unregister(hk);
         }
         let mut errors = Vec::new();
@@ -67,8 +73,10 @@ impl Hotkeys {
         };
         let scan = register(scan);
         let reset = register(reset);
+        let price = register(price);
         self.scan = scan;
         self.reset = reset;
+        self.price = price;
         if errors.is_empty() {
             Ok(())
         } else {
@@ -85,6 +93,8 @@ impl Hotkeys {
                     Some(Action::Scan)
                 } else if self.reset.is_some_and(|h| h.id() == id) {
                     Some(Action::Reset)
+                } else if self.price.is_some_and(|h| h.id() == id) {
+                    Some(Action::Price)
                 } else {
                     None
                 }

@@ -23,6 +23,8 @@ use crate::eval;
 use crate::hotkeys::{self, Action, Hotkeys};
 use crate::i18n::{tr, Lang, T};
 use crate::matcher::{self, Detection};
+use crate::prices::PriceTable;
+use crate::reward::{self, Alphabet, Reward, RewardName};
 use crate::scale_for;
 use crate::tray::{self, Tray, TrayCmd};
 use crate::update::{self, UpdateInfo};
@@ -35,6 +37,12 @@ const OVERLAY_GAP: f32 = 32.0;
 const HIDE_DISTANCE: f32 = 320.0;
 /// Jak długo widać komunikat „program działa” po starcie.
 const STARTUP_NOTICE: Duration = Duration::from_secs(5);
+/// Ceny przy wierszach panelu: odstęp od końca wiersza i szerokość pasa z cenami (px przy 1440p).
+const PRICE_GAP: f32 = 14.0;
+const PRICE_WIDTH: f32 = 120.0;
+/// Ceny przy panelu chowają się, gdy kursor odejdzie tyle od miejsca, w którym naciśnięto
+/// skrót (px przy 1440p) – kursor może być wtedy gdziekolwiek, więc nie liczymy od panelu.
+const PRICE_HIDE_DISTANCE: f32 = 500.0;
 /// Jak często sprawdzamy kursor, gdy overlay jest widoczny.
 const CURSOR_POLL: Duration = Duration::from_millis(100);
 
@@ -52,6 +60,15 @@ enum Msg {
         elapsed: Duration,
     },
     ScanFailed(String),
+    /// Pricecheck: odczytane nagrody i ceny (albo błąd).
+    Priced {
+        rewards: Vec<(Reward, ScreenRow)>,
+        table: Option<Arc<PriceTable>>,
+        error: Option<String>,
+        cursor: Option<(i32, i32)>,
+        monitor_rect: (i32, i32, u32, u32),
+        monitor_height: u32,
+    },
     Rescored {
         multiplier: f32,
         scores: Vec<Detection>,
@@ -85,6 +102,17 @@ struct Overlay {
     reposition: bool,
     /// Powiadomienie „program działa” (po starcie do traya) – do kiedy je pokazywać.
     notice_until: Option<Instant>,
+    /// Ceny przy wierszach panelu: prostokąt okna (px fizyczne: x, y, szer., wys.).
+    /// Gdy ustawiony, overlay leży przy panelu zamiast przy kursorze.
+    inline: Option<(f32, f32, f32, f32)>,
+}
+
+/// Wiersz nagrody na ekranie (px fizyczne): prawy koniec tekstu i zakres w pionie.
+#[derive(Clone, Copy)]
+struct ScreenRow {
+    right: f32,
+    top: f32,
+    bottom: f32,
 }
 
 pub struct App {
@@ -121,6 +149,12 @@ pub struct App {
     tray_rx: Receiver<TrayCmd>,
     update: Option<UpdateInfo>,
     update_rx: Receiver<UpdateInfo>,
+    /// Pricecheck (beta): wzory liter, ostatnie ceny i odczytane nagrody (Some = overlay z cenami).
+    alphabet: Arc<Alphabet>,
+    prices: Option<Arc<PriceTable>>,
+    price_busy: bool,
+    rewards: Option<Vec<(Reward, ScreenRow)>>,
+    price_error: Option<String>,
     /// Świeżo pobrany `rumors_db.json` z repo.
     defaults_rx: Receiver<String>,
     main_open: bool,
@@ -138,7 +172,9 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let (hotkeys, hotkey_error) = match Hotkeys::new(move || ctx.request_repaint()) {
             Ok(mut h) => {
-                let err = h.set(&cfg.hotkey_scan, &cfg.hotkey_reset).err();
+                let err = h
+                    .set(&cfg.hotkey_scan, &cfg.hotkey_reset, &cfg.hotkey_price)
+                    .err();
                 (Some(h), err)
             }
             Err(e) => (None, Some(e)),
@@ -182,6 +218,7 @@ impl App {
             .filter(|(_, n)| *n > 0)
             .map_or_else(|| builtin_db.clone(), |(db, _)| db);
         let test_mode = std::env::var_os(TEST_IMAGE_ENV).is_some();
+        let test_price = std::env::var_os(TEST_PRICE_ENV).is_some();
         let mut app = Self {
             db: Arc::new(base_db.with_overrides(&cfg.rumor_overrides)),
             base_db: Arc::new(base_db),
@@ -211,6 +248,11 @@ impl App {
             tray_rx,
             update: None,
             update_rx,
+            alphabet: Arc::new(Alphabet::embedded()),
+            prices: crate::prices::load_cache().map(Arc::new),
+            price_busy: false,
+            rewards: None,
+            price_error: None,
             defaults_rx,
             overlay: Overlay {
                 visible: false,
@@ -220,10 +262,14 @@ impl App {
                 size: egui::vec2(OVERLAY_WIDTH, 120.0),
                 reposition: false,
                 notice_until: None,
+                inline: None,
             },
         };
         // Start prosto do traya łatwo przeoczyć – krótki komunikat w overlayu, że program działa.
-        if !test_mode && !app.main_open {
+        if test_price {
+            app.start_price(&cc.egui_ctx);
+        }
+        if !test_mode && !test_price && !app.main_open {
             app.show_startup_notice();
         }
         if test_mode {
@@ -289,6 +335,75 @@ impl App {
         });
     }
 
+    /// Pricecheck: zrzut lewej części ekranu, odczyt nagród z panelu i ceny z poe.ninja.
+    fn start_price(&mut self, ctx: &egui::Context) {
+        if self.price_busy {
+            return;
+        }
+        self.price_busy = true;
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let (alphabet, cached) = (self.alphabet.clone(), self.prices.clone());
+        let multiplier = self.cfg.scale_multiplier;
+        std::thread::spawn(move || {
+            let msg = match test_price_image().unwrap_or_else(capture::capture_panel) {
+                Ok(c) => {
+                    let t = Instant::now();
+                    let img = reward::prepare(&c.image, scale_for(c.monitor_height, multiplier));
+                    let raws = reward::read_panel(&img, &alphabet);
+                    // Ostatni czytany obraz – do zgłaszania błędów odczytu
+                    if let Some(p) = crate::config::price_debug_path() {
+                        if let Err(e) = img.save(&p) {
+                            eprintln!("pricecheck: zapis {}: {e}", p.display());
+                        }
+                    }
+                    eprintln!(
+                        "pricecheck: monitor {}px, wierszy {} w {:.0?}: {:?}",
+                        c.monitor_height,
+                        raws.len(),
+                        t.elapsed(),
+                        raws.iter().map(|l| l.text.as_str()).collect::<Vec<_>>()
+                    );
+                    let (table, error) = match crate::prices::current(cached.map(|t| (*t).clone()))
+                    {
+                        Ok(t) => (Some(Arc::new(t)), None),
+                        Err(e) => (None, Some(e)),
+                    };
+                    let names: Vec<&str> = table.iter().flat_map(|t| t.names()).collect();
+                    // obraz z `prepare` zaczyna się w lewym górnym rogu monitora, w skali 1440p
+                    let s = scale_for(c.monitor_height, multiplier) * c.monitor_rect.3 as f32
+                        / c.monitor_height as f32;
+                    let (mx, my) = (c.monitor_rect.0 as f32, c.monitor_rect.1 as f32);
+                    let rewards = raws
+                        .iter()
+                        .filter_map(|l| {
+                            let r = reward::resolve(&l.text, names.iter().copied())?;
+                            let (_, y0, x1, y1) = l.rect;
+                            Some((
+                                r,
+                                ScreenRow {
+                                    right: mx + x1 as f32 * s,
+                                    top: my + y0 as f32 * s,
+                                    bottom: my + y1 as f32 * s,
+                                },
+                            ))
+                        })
+                        .collect();
+                    Msg::Priced {
+                        rewards,
+                        table,
+                        error,
+                        cursor: c.cursor,
+                        monitor_rect: c.monitor_rect,
+                        monitor_height: c.monitor_height,
+                    }
+                }
+                Err(e) => Msg::ScanFailed(e.to_string()),
+            };
+            let _ = tx.send(msg);
+            ctx.request_repaint();
+        });
+    }
+
     /// Ponowne dopasowanie ostatniego zrzutu przy innej korekcie skali (kalibracja).
     fn start_rescore(&mut self, ctx: &egui::Context) {
         let Some(shot) = self.last_shot.clone() else {
@@ -338,12 +453,31 @@ impl App {
                         Some(ctx.load_texture("last-capture", color, egui::TextureOptions::LINEAR));
                     self.calib_scores = scores;
                     self.calib_multiplier = self.cfg.scale_multiplier;
+                    self.rewards = None;
                     self.show_overlay(&shot);
                     self.last_shot = Some(Arc::new(shot));
                 }
                 Msg::ScanFailed(e) => {
                     self.busy = false;
+                    self.price_busy = false;
                     self.status = Status::Error(e);
+                }
+                Msg::Priced {
+                    rewards,
+                    table,
+                    error,
+                    cursor,
+                    monitor_rect,
+                    monitor_height,
+                } => {
+                    self.price_busy = false;
+                    if table.is_some() {
+                        self.prices = table;
+                    }
+                    self.price_error = error;
+                    self.show_overlay_at(cursor, monitor_rect, monitor_height);
+                    self.overlay.inline = inline_rect(&rewards, monitor_height);
+                    self.rewards = Some(rewards);
                 }
                 Msg::Rescored { multiplier, scores } => {
                     self.rescoring = false;
@@ -370,6 +504,7 @@ impl App {
             match a {
                 Action::Scan => self.start_scan(ctx),
                 Action::Reset => self.reset(),
+                Action::Price => self.start_price(ctx),
             }
         }
     }
@@ -443,6 +578,7 @@ impl App {
 
     fn reset(&mut self) {
         self.pool.clear();
+        self.rewards = None;
         self.status = Status::Idle;
         self.overlay.visible = false;
         self.overlay.notice_until = None;
@@ -450,7 +586,13 @@ impl App {
 
     fn apply_hotkeys(&mut self) {
         if let Some(h) = &mut self.hotkeys {
-            self.hotkey_error = h.set(&self.cfg.hotkey_scan, &self.cfg.hotkey_reset).err();
+            self.hotkey_error = h
+                .set(
+                    &self.cfg.hotkey_scan,
+                    &self.cfg.hotkey_reset,
+                    &self.cfg.hotkey_price,
+                )
+                .err();
         }
     }
 
@@ -476,6 +618,7 @@ impl App {
             match target {
                 Action::Scan => self.cfg.hotkey_scan = s,
                 Action::Reset => self.cfg.hotkey_reset = s,
+                Action::Price => self.cfg.hotkey_price = s,
             }
             self.recording = None;
             self.apply_hotkeys();
@@ -499,16 +642,26 @@ impl App {
     }
 
     fn show_overlay(&mut self, shot: &Shot) {
+        self.show_overlay_at(shot.cursor, shot.monitor_rect, shot.monitor_height);
+    }
+
+    fn show_overlay_at(
+        &mut self,
+        cursor: Option<(i32, i32)>,
+        monitor_rect: (i32, i32, u32, u32),
+        monitor_height: u32,
+    ) {
         let o = &mut self.overlay;
         o.visible = true;
         o.notice_until = None;
-        o.anchor = shot.cursor.unwrap_or((
-            shot.monitor_rect.0 + shot.monitor_rect.2 as i32 / 2,
-            shot.monitor_rect.1 + shot.monitor_rect.3 as i32 / 2,
+        o.anchor = cursor.unwrap_or((
+            monitor_rect.0 + monitor_rect.2 as i32 / 2,
+            monitor_rect.1 + monitor_rect.3 as i32 / 2,
         ));
-        o.monitor_rect = shot.monitor_rect;
-        o.monitor_height = shot.monitor_height;
+        o.monitor_rect = monitor_rect;
+        o.monitor_height = monitor_height;
         o.reposition = true;
+        o.inline = None;
     }
 
     /// Chowa overlay, gdy kursor odsunął się od miejsca skanu.
@@ -518,7 +671,8 @@ impl App {
         }
         ctx.request_repaint_after(CURSOR_POLL);
         self.raise_overlay();
-        if std::env::var_os(TEST_IMAGE_ENV).is_some() {
+        if std::env::var_os(TEST_IMAGE_ENV).is_some() || std::env::var_os(TEST_PRICE_ENV).is_some()
+        {
             return; // w trybie testowym overlay zostaje
         }
         if let Some(until) = self.overlay.notice_until {
@@ -535,7 +689,12 @@ impl App {
         let (ax, ay) = self.overlay.anchor;
         let k = self.overlay.monitor_height as f32 / crate::BASE_HEIGHT;
         let dist = (((x - ax) as f32).powi(2) + ((y - ay) as f32).powi(2)).sqrt();
-        if dist > HIDE_DISTANCE * k {
+        let limit = if self.overlay.inline.is_some() {
+            PRICE_HIDE_DISTANCE
+        } else {
+            HIDE_DISTANCE
+        };
+        if dist > limit * k {
             self.overlay.visible = false;
         }
     }
@@ -582,6 +741,11 @@ impl App {
             return;
         }
 
+        if let Some(rect) = self.overlay.inline.filter(|_| self.rewards.is_some()) {
+            self.inline_prices_ui(ui, rect);
+            return;
+        }
+
         let frame = egui::Frame::new()
             .fill(Color32::from_rgba_unmultiplied(18, 18, 22, 235))
             .stroke(egui::Stroke::new(1.0, Color32::from_rgb(90, 80, 60)))
@@ -604,8 +768,11 @@ impl App {
                 ui.label(
                     self.t(T::RunningKeys)
                         .replace("{scan}", &self.cfg.hotkey_scan)
-                        .replace("{reset}", &self.cfg.hotkey_reset),
+                        .replace("{reset}", &self.cfg.hotkey_reset)
+                        .replace("{price}", &self.cfg.hotkey_price),
                 );
+            } else if let Some(rewards) = &self.rewards {
+                self.price_ui(ui, rewards);
             } else if self.pool.is_empty() {
                 ui.label(
                     RichText::new(self.t(T::NothingDetected))
@@ -627,6 +794,139 @@ impl App {
                 pos_px.x / ppp,
                 pos_px.y / ppp,
             )));
+        }
+    }
+
+    /// Ceny przy wierszach panelu: przezroczyste okno tuż na prawo od panelu.
+    fn inline_prices_ui(&mut self, ui: &mut egui::Ui, rect: (f32, f32, f32, f32)) {
+        const GOLD: Color32 = Color32::from_rgb(240, 210, 130);
+        let ctx = ui.ctx().clone();
+        let ppp = ctx.native_pixels_per_point().unwrap_or(1.0);
+        let (x, y, w, h) = rect;
+        let size = egui::vec2(w, h) / ppp;
+        if self.overlay.reposition || (size - self.overlay.size).length() > 0.5 {
+            self.overlay.reposition = false;
+            self.overlay.size = size;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x / ppp, y / ppp)));
+        }
+        let k = self.overlay.monitor_height as f32 / crate::BASE_HEIGHT;
+        let font = egui::FontId::proportional((18.0 * k / ppp).max(11.0));
+        let painter = ui.painter();
+        let table = self.prices.as_deref();
+        let rows = self.rewards.as_deref().unwrap_or_default();
+        for (r, row) in rows {
+            let text = match (&r.name, table) {
+                (RewardName::Item(n), Some(t)) => t.items.get(n).map(|unit| match r.quantity {
+                    Some(q) => t.format_in(self.cfg.price_unit, unit * q as f32),
+                    None => format!("?×{}", t.format_in(self.cfg.price_unit, *unit)),
+                }),
+                (RewardName::Unknown(_), _) => Some("?".to_owned()),
+                _ => None,
+            };
+            let Some(text) = text else { continue };
+            let color = if matches!(r.name, RewardName::Item(_)) {
+                GOLD
+            } else {
+                Color32::GRAY
+            };
+            let galley = painter.layout_no_wrap(text, font.clone(), color);
+            let cy = ((row.top + row.bottom) / 2.0 - y) / ppp;
+            let pos = egui::pos2(4.0, cy - galley.size().y / 2.0);
+            let bg = egui::Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(5.0, 2.0));
+            painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(18, 18, 22, 225));
+            painter.galley(pos, galley, color);
+        }
+    }
+
+    /// Lista nagród z cenami (overlay pricechecka) – gdy nie ma czego pokazać przy panelu.
+    fn price_ui(&self, ui: &mut egui::Ui, rewards: &[(Reward, ScreenRow)]) {
+        const GOLD: Color32 = Color32::from_rgb(230, 200, 120);
+        ui.label(RichText::new(self.t(T::PriceTitle)).strong().color(GOLD));
+        if let Some(e) = &self.price_error {
+            ui.label(
+                RichText::new(e)
+                    .small()
+                    .color(Color32::from_rgb(230, 120, 90)),
+            );
+        }
+        if let Some(t) = self.prices.as_ref().filter(|t| t.is_stale()) {
+            let h = (t.age_secs() / 3600).to_string();
+            ui.label(
+                RichText::new(self.t(T::PriceStale).replace("{h}", &h))
+                    .small()
+                    .weak(),
+            );
+        }
+        ui.separator();
+        if rewards.is_empty() {
+            ui.label(RichText::new(self.t(T::PriceEmpty)).color(Color32::from_rgb(230, 120, 90)));
+            return;
+        }
+        let table = self.prices.as_deref();
+        let mut total = 0.0f32;
+        let mut rows: Vec<(f32, &Reward, Option<f32>)> = rewards
+            .iter()
+            .map(|(r, _)| {
+                let value = match (&r.name, table) {
+                    (RewardName::Item(n), Some(t)) => t.items.get(n).map(|unit| {
+                        let v = unit * r.quantity.unwrap_or(1) as f32;
+                        total += v;
+                        v
+                    }),
+                    _ => None,
+                };
+                (value.unwrap_or(-1.0), r, value)
+            })
+            .collect();
+        // najdroższe na górze
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        egui::Grid::new("prices")
+            .num_columns(2)
+            .spacing([12.0, 3.0])
+            .show(ui, |ui| {
+                for (_, r, value) in rows {
+                    let qty = r.quantity.map_or("?".to_owned(), |q| q.to_string());
+                    let (name, weak) = match &r.name {
+                        RewardName::Item(n) => (format!("{qty}x {n}"), false),
+                        RewardName::Generic(n) => (n.clone(), true),
+                        RewardName::Unknown(raw) => (format!("? {raw}"), true),
+                    };
+                    let label = RichText::new(name);
+                    ui.label(if weak { label.weak() } else { label });
+                    let price = match (value, table, &r.name) {
+                        (Some(v), Some(t), _) => {
+                            let txt = if r.quantity.is_some() {
+                                t.format(v)
+                            } else {
+                                format!("? × {}", t.format(v))
+                            };
+                            RichText::new(txt).strong().color(GOLD)
+                        }
+                        (_, _, RewardName::Unknown(_)) => {
+                            RichText::new(self.t(T::PriceUnknown)).weak()
+                        }
+                        _ => RichText::new(self.t(T::PriceNoPrice)).weak(),
+                    };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(price);
+                    });
+                    ui.end_row();
+                }
+            });
+        if let Some(t) = table.filter(|_| total > 0.0) {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.t(T::PriceTotal)).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(t.format(total)).strong().color(GOLD));
+                });
+            });
+            ui.label(
+                RichText::new(format!("poe.ninja · {}", t.league))
+                    .small()
+                    .weak(),
+            );
         }
     }
 
@@ -848,7 +1148,8 @@ impl App {
             let hint = self
                 .t(T::HintKeys)
                 .replace("{scan}", &self.cfg.hotkey_scan)
-                .replace("{reset}", &self.cfg.hotkey_reset);
+                .replace("{reset}", &self.cfg.hotkey_reset)
+                .replace("{price}", &self.cfg.hotkey_price);
             ui.label(RichText::new(hint).weak());
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
@@ -950,12 +1251,14 @@ impl App {
                         for (action, label) in [
                             (Action::Scan, T::HotkeyScan),
                             (Action::Reset, T::HotkeyReset),
+                            (Action::Price, T::HotkeyPrice),
                         ] {
                             ui.label(format!("{} – {}", self.t(T::Hotkeys), self.t(label)));
                             ui.horizontal(|ui| {
                                 let current = match action {
                                     Action::Scan => &self.cfg.hotkey_scan,
                                     Action::Reset => &self.cfg.hotkey_reset,
+                                    Action::Price => &self.cfg.hotkey_price,
                                 };
                                 if self.recording == Some(action) {
                                     ui.label(RichText::new(self.t(T::PressKey)).italics());
@@ -968,6 +1271,22 @@ impl App {
                             });
                             ui.end_row();
                         }
+
+                        ui.label(self.t(T::PriceUnitLabel));
+                        egui::ComboBox::from_id_salt("price_unit")
+                            .selected_text(unit_label(self.cfg.price_unit, self.cfg.lang))
+                            .show_ui(ui, |ui| {
+                                for u in crate::prices::PriceUnit::ALL {
+                                    changed |= ui
+                                        .selectable_value(
+                                            &mut self.cfg.price_unit,
+                                            u,
+                                            unit_label(u, self.cfg.lang),
+                                        )
+                                        .changed();
+                                }
+                            });
+                        ui.end_row();
 
                         ui.label(self.t(T::SimpleView));
                         changed |= ui.checkbox(&mut self.cfg.simple_view, "").changed();
@@ -1188,6 +1507,32 @@ fn spawn_defaults_fetcher(tx: Sender<String>, ctx: egui::Context) {
     });
 }
 
+fn unit_label(u: crate::prices::PriceUnit, lang: Lang) -> &'static str {
+    use crate::prices::PriceUnit::*;
+    match u {
+        Chaos => "Chaos (c)",
+        Exalted => "Exalted (ex)",
+        Divine => "Divine (div)",
+        Auto => tr(lang, T::PriceUnitAuto),
+    }
+}
+
+/// Prostokąt pasa z cenami przy panelu (px fizyczne) albo None, gdy nie ma czego pokazać.
+fn inline_rect(rows: &[(Reward, ScreenRow)], monitor_height: u32) -> Option<(f32, f32, f32, f32)> {
+    // nic do pokazania przy panelu (np. same „Unique …”) – wtedy okienko z listą
+    if !rows
+        .iter()
+        .any(|(r, _)| matches!(r.name, RewardName::Item(_) | RewardName::Unknown(_)))
+    {
+        return None;
+    }
+    let k = monitor_height as f32 / crate::BASE_HEIGHT;
+    let right = rows.iter().map(|(_, r)| r.right).fold(f32::MIN, f32::max);
+    let top = rows.iter().map(|(_, r)| r.top).fold(f32::MAX, f32::min) - 10.0 * k;
+    let bottom = rows.iter().map(|(_, r)| r.bottom).fold(f32::MIN, f32::max) + 10.0 * k;
+    Some((right + PRICE_GAP * k, top, PRICE_WIDTH * k, bottom - top))
+}
+
 /// Windows (DWM) rysuje oknom bez ramki cień i – na Windows 11 – zaokrąglone rogi; egui włącza
 /// to celowo. Na przezroczystym overlayu wygląda to jak „kulka” albo ramka, więc wyłączamy oba.
 /// Do tego inicjalizujemy atrybuty okna warstwowego (inaczej overlay jest niewidoczny).
@@ -1255,6 +1600,34 @@ fn main_viewport_id() -> ViewportId {
 const TEST_IMAGE_ENV: &str = "POE_LOGBOOK_TEST_IMAGE";
 /// `POE_LOGBOOK_TEST_MAIN=1` – otwórz od razu okno główne.
 const TEST_MAIN_ENV: &str = "POE_LOGBOOK_TEST_MAIN";
+
+/// `POE_LOGBOOK_TEST_PRICE=panel.png [POE_LOGBOOK_TEST_HEIGHT=1440]` – pricecheck z pliku
+/// (wykonuje się raz od razu po starcie).
+const TEST_PRICE_ENV: &str = "POE_LOGBOOK_TEST_PRICE";
+
+fn test_price_image() -> Option<Result<capture::PanelCapture, capture::CaptureError>> {
+    let path = std::env::var(TEST_PRICE_ENV).ok()?;
+    Some(
+        image::open(&path)
+            .map_err(|e| capture::CaptureError(format!("{path}: {e}")))
+            .map(|img| {
+                let image = img.to_rgb8();
+                let monitor_height = std::env::var("POE_LOGBOOK_TEST_HEIGHT")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1440);
+                let rect = capture::cursor_monitor()
+                    .map(|(_, r)| r)
+                    .unwrap_or((0, 0, 2560, 1440));
+                capture::PanelCapture {
+                    image,
+                    monitor_height,
+                    cursor: capture::cursor_position(),
+                    monitor_rect: rect,
+                }
+            }),
+    )
+}
 
 fn test_image() -> Option<Result<capture::Capture, capture::CaptureError>> {
     let path = std::env::var(TEST_IMAGE_ENV).ok()?;

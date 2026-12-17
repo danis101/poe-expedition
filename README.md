@@ -27,6 +27,26 @@ Each release includes `SHA256SUMS.txt`. Every binary is built from this reposito
 
 Use the tray icon to open the main window (rumour pool, settings, calibration) or to quit.
 
+## Pricecheck (beta)
+
+The app can also price the rewards in the **Runeshape Combinations** panel.
+
+1. Open the Runeshape Combinations panel in game. It opens on the left side of the screen.
+2. Press **F8**. The cursor can be anywhere.
+3. A small price tag appears next to each reward row: the price for the whole stack (for example `3x`), from [poe.ninja](https://poe.ninja/poe2/economy) for the current league.
+4. Move the mouse away, press F8 again or press the clear hotkey to hide the prices.
+
+- Prices are shown in **chaos** by default. You can switch to exalted, divine or auto in the settings.
+- Generic rewards such as `Unique Ring` have no price. A grey `?` means the row could not be matched to a known item. `Undiscovered` rows are skipped.
+- Prices are downloaded when you first press the hotkey and then refreshed every hour. The last copy is kept next to `config.json`, so the tool still works if poe.ninja is unreachable for a while.
+- The reward text is read with small templates of single letters cut from 1440p screenshots (`assets/glyphs`), not with OCR. Reading a panel takes about 20 ms.
+
+**This is a beta and needs more testing**, especially on other resolutions, UI scales and on Windows. Reports are very welcome. If a price is wrong or missing, please [open an issue](https://github.com/danis101/poe-expedition/issues/new) and attach:
+
+- a screenshot of the panel,
+- the file `pricecheck_last.png` from the settings folder (see [Settings](#settings)). It is the exact image the tool read on your last F8 press,
+- your resolution and in-game UI scale.
+
 ## Features
 
 - **Fast template matching**: about 0.1–0.2 s per scan, no OCR and no GPU needed.
@@ -36,6 +56,7 @@ Use the tray icon to open the main window (rumour pool, settings, calibration) o
 - **Simple / detailed view**.
 - **Configurable global hotkeys**: you can use combinations such as `ctrl+shift+KeyS`.
 - **Calibration view**: shows the last capture and the match score for every rumour. Use it if your in-game UI scale is not 100%.
+- **Pricecheck (beta)**: price tags from poe.ninja next to the rewards in the Runeshape Combinations panel.
 - **Update notifications**: the app checks GitHub Releases and tells you when a new version is out. It never downloads anything on its own.
 - **English / Polish** interface.
 
@@ -54,7 +75,8 @@ Settings are stored in:
 
 | Setting | What it does |
 |---|---|
-| Hotkeys | Scan (default `F11`) and clear (default `F10` on Windows, where `F12` is reserved by the system; `F12` on Linux) |
+| Hotkeys | Scan (default `F11`), clear (default `F10` on Windows, where `F12` is reserved by the system; `F12` on Linux) and pricecheck (default `F8`) |
+| Price currency | Currency for pricecheck tags: chaos (default), exalted, divine or auto |
 | Priority | Which rumour type scores ×1.5 |
 | Scan area | Size and offset of the captured area around the cursor, in 1440p pixels (scaled automatically) |
 | Scale correction | Change it only if your in-game UI scale differs from default. `1.00` = automatic |
