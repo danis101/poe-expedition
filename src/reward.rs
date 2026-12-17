@@ -538,6 +538,13 @@ pub struct Reward {
 }
 
 /// Dopasowuje odczyt do znanych nazw. `None` = wiersz do pominięcia („Undiscovered”).
+fn words_match(raw: &str, name: &str) -> bool {
+    let raw: Vec<&str> = raw.split_whitespace().collect();
+    name.split_whitespace()
+        .filter(|w| w.chars().count() >= 3)
+        .all(|w| raw.iter().any(|r| similarity(r, w) >= 0.5))
+}
+
 pub fn resolve<'a>(raw: &str, items: impl IntoIterator<Item = &'a str>) -> Option<Reward> {
     let (quantity, rest) = split_quantity(raw);
     // okruchy z ikon albo krawędzi paska (np. pojedynczy „'”) – to nie jest nagroda
@@ -556,7 +563,12 @@ pub fn resolve<'a>(raw: &str, items: impl IntoIterator<Item = &'a str>) -> Optio
             best = (name, s, kind);
         }
     }
-    let (name, confidence, kind) = best;
+    let (name, mut confidence, kind) = best;
+    // każde dłuższe słowo nazwy musi mieć podobne słowo w odczycie – inaczej
+    // „Uhtred's Saga” (brak na liście) dopasowałoby się do „Uhtred's Sidereus”
+    if !words_match(rest, name) {
+        confidence = confidence.min(MIN_CONF - 0.01);
+    }
     if kind == 2 && confidence >= MIN_CONF {
         return None;
     }

@@ -10,7 +10,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 /// Kategorie poe.ninja, w których są nagrody z panelu.
-pub const TYPES: &[&str] = &["Currency", "Runes", "Expedition", "Verisium"];
+pub const TYPES: &[&str] = &[
+    "Currency",
+    "Runes",
+    "Expedition",
+    "Verisium",
+    "Ritual",
+    "UncutGems",
+    "LineageSupportGems",
+    "Fragments",
+    "Abyss",
+    "Essences",
+    "SoulCores",
+    "Idols",
+    "Delirium",
+    "Breach",
+];
 /// Po jakim czasie ceny są nieaktualne (s).
 pub const MAX_AGE_SECS: u64 = 60 * 60;
 
@@ -22,6 +37,9 @@ pub struct PriceTable {
     /// Ile chaos za 1 divine (0 = nieznane, np. stara kopia na dysku).
     #[serde(default)]
     pub chaos_per_divine: f32,
+    /// Kategorie poe.ninja, z których pobrano ceny (inne niż [`TYPES`] – pobieramy od nowa).
+    #[serde(default)]
+    pub types: Vec<String>,
     /// Cena 1 sztuki w divine'ach.
     pub items: BTreeMap<String, f32>,
     /// Kiedy pobrano (sekundy od 1970).
@@ -210,6 +228,7 @@ pub fn fetch() -> Result<PriceTable, String> {
         league,
         exalted_per_divine: rate,
         chaos_per_divine: chaos,
+        types: TYPES.iter().map(|t| t.to_string()).collect(),
         items,
         fetched: now(),
     })
@@ -239,7 +258,7 @@ pub fn save_cache(t: &PriceTable) {
 pub fn current(cached: Option<PriceTable>) -> Result<PriceTable, String> {
     match cached.or_else(load_cache) {
         // kopia bez kursu chaos pochodzi ze starszej wersji – pobieramy od nowa
-        Some(t) if !t.is_stale() && t.chaos_per_divine > 0.0 => Ok(t),
+        Some(t) if !t.is_stale() && t.chaos_per_divine > 0.0 && t.types == TYPES => Ok(t),
         old => match fetch() {
             Ok(t) => {
                 save_cache(&t);
