@@ -48,7 +48,8 @@ pub const GENERIC: &[&str] = &[
 pub const SKIP: &[&str] = &["Undiscovered"];
 
 struct Glyph {
-    ch: char,
+    /// Znak albo para sklejonych liter (np. „ry”, gdy ogonek „y” wchodzi pod „r”).
+    text: String,
     w: usize,
     h: usize,
     /// „Tusz”: 255 − jasność.
@@ -57,6 +58,13 @@ struct Glyph {
 
 pub struct Alphabet {
     glyphs: Vec<Glyph>,
+}
+
+fn text_of(dir: &str) -> Option<String> {
+    match dir.strip_prefix("lig_") {
+        Some(l) if l.chars().all(|c| c.is_ascii_alphabetic()) && l.len() >= 2 => Some(l.into()),
+        _ => char_of(dir).map(String::from),
+    }
 }
 
 fn char_of(dir: &str) -> Option<char> {
@@ -83,10 +91,10 @@ impl Alphabet {
         let glyphs = GLYPHS
             .iter()
             .filter_map(|(dir, bytes)| {
-                let ch = char_of(dir)?;
+                let text = text_of(dir)?;
                 let img = image::load_from_memory(bytes).ok()?.to_luma8();
                 Some(Glyph {
-                    ch,
+                    text,
                     w: img.width() as usize,
                     h: img.height() as usize,
                     ink: img.as_raw().iter().map(|&v| 255.0 - v as f32).collect(),
@@ -216,7 +224,9 @@ fn right_limit(p: &Plane, y0: usize, y1: usize) -> usize {
             for (i, y) in (y0..y1).enumerate() {
                 col[i] = p.g(x, y);
             }
-            percentile(&mut col, 50.0)
+            // ramka jest ciemna na całej wysokości; wysoka litera (np. „l”) w cienkim
+            // pasku z samym tekstem bywa ciemna w ponad połowie wierszy, ale nie w 80%
+            percentile(&mut col, 80.0)
         })
         .collect();
     let mut x = (p.w as f32 * 0.6) as usize;
@@ -237,7 +247,12 @@ pub struct Line {
     gray: Vec<u8>,
     /// Położenie w obrazie: (x0, y0, x1, y1).
     pub rect: (usize, usize, usize, usize),
+    /// Pasek ucięty krawędzią panelu (przewinięta lista) – tekst może być niepełny.
+    pub clipped: bool,
 }
+
+/// Pełny pasek ma ok. 44–52 px (1440p); niższy jest ucięty krawędzią panelu.
+const MIN_FULL_STRIP: usize = 36;
 
 fn text_line(p: &Plane, y0: usize, y1: usize) -> Option<Line> {
     if y1 <= y0 + 4 {
@@ -258,14 +273,18 @@ fn text_line(p: &Plane, y0: usize, y1: usize) -> Option<Line> {
         .max_by_key(|(a, b)| row_sum[*a..*b].iter().sum::<usize>())?;
     let (lo, hi) = (ra.saturating_sub(6), (rb + 6).min(bh));
 
-    // ramka ikony = ciemna pionowa linia ≥ 30 px (żaden znak tekstu nie jest tak wysoki)
+    // ramka ikony = ciemna pionowa linia ≥ 30 px (żaden znak tekstu nie jest tak wysoki; próg
+    // 130, bo przy 150 cień pergaminu nad i pod literą wydłużał ją do ponad 30 px)
+    // pasek ucięty krawędzią panelu (przewijanie) bywa niższy niż 30 px – wtedy ramka ikony
+    // zajmuje prawie całą wysokość (litery mają najwyżej ~18 px)
+    let need = 30.min(bh.saturating_sub(3)).max(21);
     let mut start = 0;
     for x in 0..x_end.saturating_sub(60) {
         let mut run = 0;
         for y in 0..bh {
-            if p.g(x, y0 + y) < 150 {
+            if p.g(x, y0 + y) < 130 {
                 run += 1;
-                if run >= 30 {
+                if run >= need {
                     start = x + 1;
                     break;
                 }
@@ -305,6 +324,7 @@ fn text_line(p: &Plane, y0: usize, y1: usize) -> Option<Line> {
         }
     }
     let mut line = Line {
+        clipped: false,
         w,
         h,
         mask,
@@ -357,7 +377,11 @@ pub fn find_lines(img: &RgbImage) -> Vec<Line> {
     strips(&p)
         .into_iter()
         // krawędzie pergaminu są postrzępione i ciemne – nie należą do tekstu
-        .filter_map(|(y0, y1)| text_line(&p, y0 + 3, y1.saturating_sub(3)))
+        .filter_map(|(y0, y1)| {
+            let mut l = text_line(&p, y0 + 3, y1.saturating_sub(3))?;
+            l.clipped = y1 - y0 < MIN_FULL_STRIP;
+            Some(l)
+        })
         .collect()
 }
 
@@ -405,13 +429,13 @@ fn score(a: &[f32], aw: usize, ah: usize, g: &Glyph) -> f32 {
     best
 }
 
-fn best_char(seg: &[f32], w: usize, h: usize, alphabet: &Alphabet) -> (f32, char) {
+fn best_char<'a>(seg: &[f32], w: usize, h: usize, alphabet: &'a Alphabet) -> (f32, &'a str) {
     alphabet
         .glyphs
         .iter()
         .filter(|g| g.w.abs_diff(w) <= 4)
-        .map(|g| (score(seg, w, h, g), g.ch))
-        .fold((-1.0, '?'), |acc, x| if x.0 > acc.0 { x } else { acc })
+        .map(|g| (score(seg, w, h, g), g.text.as_str()))
+        .fold((-1.0, "?"), |acc, x| if x.0 > acc.0 { x } else { acc })
 }
 
 /// Odczyt wiersza. Podział na znaki z łączeniem kawałków: wybieramy podział o najwyższej sumie
@@ -442,7 +466,7 @@ pub fn read_line(line: &Line, alphabet: &Alphabet) -> String {
             if i > 0 && a - segs[i - 1].1 > SPACE_GAP {
                 t.push(' ');
             }
-            t.push(ch);
+            t.push_str(ch);
             if best[j].as_ref().is_none_or(|(s, _)| base + gain > *s) {
                 best[j] = Some((base + gain, t));
             }
@@ -455,6 +479,8 @@ pub fn read_line(line: &Line, alphabet: &Alphabet) -> String {
 pub struct PanelLine {
     pub text: String,
     pub rect: (usize, usize, usize, usize),
+    /// Wiersz ucięty krawędzią panelu – nierozpoznanego nie oznaczamy „?”.
+    pub clipped: bool,
 }
 
 /// Odczyt wszystkich wierszy (równolegle).
@@ -471,6 +497,7 @@ pub fn read_panel(img: &RgbImage, alphabet: &Alphabet) -> Vec<PanelLine> {
             .map(|(h, l)| PanelLine {
                 text: h.join().unwrap_or_default(),
                 rect: l.rect,
+                clipped: l.clipped,
             })
             .collect()
     })
@@ -479,15 +506,28 @@ pub fn read_panel(img: &RgbImage, alphabet: &Alphabet) -> Vec<PanelLine> {
 /// „3x Regal Orb” → (Some(3), „Regal Orb”). Bez przedrostka – ilość 1 (np. „Unique Ring”).
 /// Nierozpoznana cyfra – `None` (lepiej pokazać „?x” niż zaniżyć cenę).
 pub fn split_quantity(raw: &str) -> (Option<u32>, &str) {
-    let t = raw.trim();
-    if let Some((head, rest)) = t.split_once(' ') {
-        let head_chars: Vec<char> = head.chars().collect();
-        if (2..=3).contains(&head_chars.len()) && matches!(head_chars.last(), Some('x' | 'X')) {
-            let num: String = head_chars[..head_chars.len() - 1].iter().collect();
-            return (num.parse().ok(), rest.trim());
+    let mut t = raw.trim();
+    // okruch przed ilością („l 3x …”, „: 1x …”) – pomijamy
+    if let Some((junk, rest)) = t.split_once(' ') {
+        if junk.chars().count() == 1 && split_quantity_head(rest).is_some() {
+            t = rest.trim();
         }
     }
-    (Some(1), t)
+    split_quantity_head(t).unwrap_or((Some(1), t))
+}
+
+fn split_quantity_head(t: &str) -> Option<(Option<u32>, &str)> {
+    let (head, rest) = t.split_once(' ')?;
+    let head_chars: Vec<char> = head.chars().collect();
+    if !(2..=3).contains(&head_chars.len()) || !matches!(head_chars.last(), Some('x' | 'X')) {
+        return None;
+    }
+    // „1” bywa czytane jako „I”/„l” – w ilości to zawsze cyfra
+    let num: String = head_chars[..head_chars.len() - 1]
+        .iter()
+        .map(|&c| if matches!(c, 'I' | 'l' | 'i') { '1' } else { c })
+        .collect();
+    Some((num.parse().ok(), rest.trim()))
 }
 
 /// Podobieństwo napisów jak `difflib.SequenceMatcher.ratio()` (2·M / (|a|+|b|)).
@@ -538,6 +578,23 @@ pub struct Reward {
 }
 
 /// Dopasowuje odczyt do znanych nazw. `None` = wiersz do pominięcia („Undiscovered”).
+/// Nagrody, których poe.ninja nie wycenia: gemy Verisium („Skill Level 20: …”, „Support: …”),
+/// losowa waluta, dowolne unikaty („Unique Sword”, „Rare Unique Item”).
+const NO_PRICE_WORDS: &[&str] = &[
+    "Skill", "Level", "Support", "Unique", "Random", "Currency", "Verisium",
+];
+
+fn no_price_kind(raw: &str) -> bool {
+    raw.split(|c: char| c.is_whitespace() || c == ':')
+        .any(|w| w.len() >= 4 && NO_PRICE_WORDS.iter().any(|k| similarity(w, k) >= 0.75))
+}
+
+/// Czy odczyt ma choć jedno słowo z co najmniej 4 liter.
+fn has_word(raw: &str) -> bool {
+    raw.split_whitespace()
+        .any(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 4)
+}
+
 fn words_match(raw: &str, name: &str) -> bool {
     let raw: Vec<&str> = raw.split_whitespace().collect();
     name.split_whitespace()
@@ -573,6 +630,9 @@ pub fn resolve<'a>(raw: &str, items: impl IntoIterator<Item = &'a str>) -> Optio
         return None;
     }
     let name = match kind {
+        _ if confidence < MIN_CONF && no_price_kind(rest) => RewardName::Generic(rest.to_owned()),
+        // okruchy z pasków z ikonami: same krótkie „słowa” albo prawie nic wspólnego z nazwami
+        _ if confidence < MIN_CONF && (confidence < 0.45 || !has_word(rest)) => return None,
         _ if confidence < MIN_CONF => RewardName::Unknown(rest.to_owned()),
         0 => RewardName::Item(name.to_owned()),
         _ => RewardName::Generic(name.to_owned()),

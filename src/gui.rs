@@ -377,6 +377,9 @@ impl App {
                         .iter()
                         .filter_map(|l| {
                             let r = reward::resolve(&l.text, names.iter().copied())?;
+                            if l.clipped && matches!(r.name, RewardName::Unknown(_)) {
+                                return None;
+                            }
                             let (_, y0, x1, y1) = l.rect;
                             Some((
                                 r,

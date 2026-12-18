@@ -188,7 +188,9 @@ fn price(img: &image::RgbImage, monitor_height: u32, multiplier: f32) -> Result<
     );
     for line in raws {
         let raw = line.text;
-        let Some(r) = reward::resolve(&raw, table.names()) else {
+        let Some(r) = reward::resolve(&raw, table.names())
+            .filter(|r| !(line.clipped && matches!(r.name, reward::RewardName::Unknown(_))))
+        else {
             println!("  (pominięty) {raw:?}");
             continue;
         };
