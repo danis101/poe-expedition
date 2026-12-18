@@ -4,8 +4,6 @@ A small overlay tool for **Path of Exile 2 Expedition**. Hover a chart area (the
 
 > **2.0 is a full rewrite.** The tool is now a single small native app (written in Rust) for **Windows and Linux**. It has no Python, no installer and no console window.
 
-<!-- Screenshots: overlay in game, tray menu, settings/calibration -->
-
 ## [⬇ Download the latest release](https://github.com/danis101/poe-expedition/releases/latest)
 
 | System | File |
@@ -14,6 +12,16 @@ A small overlay tool for **Path of Exile 2 Expedition**. Hover a chart area (the
 | Linux (x86_64) | `PoE_Logbook_Accumulator-<version>-x86_64.AppImage`: `chmod +x` and run it |
 
 Each release includes `SHA256SUMS.txt`. Every binary is built from this repository by [GitHub Actions](.github/workflows/build.yml), and the build logs are public.
+
+## Screenshots
+
+| Logbook rating next to the cursor | Pricecheck (beta): prices next to the rewards |
+|---|---|
+| <img src="docs/screenshots/overlay.jpg" alt="Overlay with the logbook rating next to the Uncharted Waters tooltip" width="420"> | <img src="docs/screenshots/pricecheck.jpg" alt="Price tags from poe.ninja next to the Runeshape Combinations rewards" width="420"> |
+
+| Main window | Your own rumour ratings | Settings and calibration |
+|---|---|---|
+| <img src="docs/screenshots/main-window.png" alt="Main window with the current logbook" width="270"> | <img src="docs/screenshots/rumours.png" alt="Rumours tab with editable scores" width="270"> | <img src="docs/screenshots/settings.png" alt="Settings with hotkeys, price currency and calibration" width="270"> |
 
 ## How it works
 
