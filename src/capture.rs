@@ -201,7 +201,7 @@ pub fn capture_around_cursor(area: Area) -> Result<Capture, CaptureError> {
     })
 }
 
-/// Zrzut lewej części monitora pod kursorem (tam otwiera się panel „Runeshape Combinations”),
+/// Zrzut całego monitora pod kursorem (panel „Runeshape Combinations” szuka [`crate::reward::panel_views`]),
 /// w kolorze – kolor pomaga odsiać ramki ikon od tekstu.
 pub struct PanelCapture {
     pub image: image::RgbImage,
@@ -219,10 +219,9 @@ pub fn capture_panel() -> Result<PanelCapture, CaptureError> {
     let monitor = pick_monitor(&monitors, cursor);
     let rect = monitor_rect(monitor)?;
     let full = monitor.capture_image().map_err(err)?;
-    let (iw, ih) = full.dimensions();
-    let w = ((crate::reward::PANEL_WIDTH as f32 * ih as f32 / crate::BASE_HEIGHT) as u32).min(iw);
-    let image = image::DynamicImage::ImageRgba8(imageops::crop_imm(&full, 0, 0, w, ih).to_image())
-        .to_rgb8();
+    let ih = full.height();
+    // cały monitor: gra w oknie (np. na szerokim ekranie) ma panel w dowolnym miejscu
+    let image = image::DynamicImage::ImageRgba8(full).to_rgb8();
     Ok(PanelCapture {
         image,
         monitor_height: ih,

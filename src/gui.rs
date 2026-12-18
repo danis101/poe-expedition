@@ -335,7 +335,7 @@ impl App {
         });
     }
 
-    /// Pricecheck: zrzut lewej części ekranu, odczyt nagród z panelu i ceny z poe.ninja.
+    /// Pricecheck: zrzut monitora, odszukanie panelu (także gry w oknie), odczyt nagród z panelu i ceny z poe.ninja.
     fn start_price(&mut self, ctx: &egui::Context) {
         if self.price_busy {
             return;
@@ -348,31 +348,36 @@ impl App {
             let msg = match test_price_image().unwrap_or_else(capture::capture_panel) {
                 Ok(c) => {
                     let t = Instant::now();
-                    let img = reward::prepare(&c.image, scale_for(c.monitor_height, multiplier));
-                    let raws = reward::read_panel(&img, &alphabet);
-                    // Ostatni czytany obraz – do zgłaszania błędów odczytu
-                    if let Some(p) = crate::config::price_debug_path() {
-                        if let Err(e) = img.save(&p) {
-                            eprintln!("pricecheck: zapis {}: {e}", p.display());
-                        }
-                    }
-                    eprintln!(
-                        "pricecheck: monitor {}px, wierszy {} w {:.0?}: {:?}",
-                        c.monitor_height,
-                        raws.len(),
-                        t.elapsed(),
-                        raws.iter().map(|l| l.text.as_str()).collect::<Vec<_>>()
-                    );
                     let (table, error) = match crate::prices::current(cached.map(|t| (*t).clone()))
                     {
                         Ok(t) => (Some(Arc::new(t)), None),
                         Err(e) => (None, Some(e)),
                     };
                     let names: Vec<&str> = table.iter().flat_map(|t| t.names()).collect();
-                    // obraz z `prepare` zaczyna się w lewym górnym rogu monitora, w skali 1440p
-                    let s = scale_for(c.monitor_height, multiplier) * c.monitor_rect.3 as f32
-                        / c.monitor_height as f32;
+                    // px zrzutu (fizyczne) → współrzędne ekranu
+                    let k = c.monitor_rect.3 as f32 / c.monitor_height as f32;
                     let (mx, my) = (c.monitor_rect.0 as f32, c.monitor_rect.1 as f32);
+                    let (view, raws) = reward::read_best(
+                        &c.image,
+                        scale_for(c.monitor_height, multiplier),
+                        &alphabet,
+                        &names,
+                    );
+                    eprintln!(
+                        "pricecheck: monitor {}px, panel od {:?} w skali {:.3}, wierszy {} w {:.0?}: {:?}",
+                        c.monitor_height,
+                        view.origin,
+                        view.scale,
+                        raws.len(),
+                        t.elapsed(),
+                        raws.iter().map(|l| l.text.as_str()).collect::<Vec<_>>()
+                    );
+                    // Ostatni czytany obraz – do zgłaszania błędów odczytu
+                    if let Some(p) = crate::config::price_debug_path() {
+                        if let Err(e) = view.image.save(&p) {
+                            eprintln!("pricecheck: zapis {}: {e}", p.display());
+                        }
+                    }
                     let rewards = raws
                         .iter()
                         .filter_map(|l| {
@@ -381,12 +386,14 @@ impl App {
                                 return None;
                             }
                             let (_, y0, x1, y1) = l.rect;
+                            let (right, top) = view.to_capture(x1, y0);
+                            let (_, bottom) = view.to_capture(x1, y1);
                             Some((
                                 r,
                                 ScreenRow {
-                                    right: mx + x1 as f32 * s,
-                                    top: my + y0 as f32 * s,
-                                    bottom: my + y1 as f32 * s,
+                                    right: mx + right * k,
+                                    top: my + top * k,
+                                    bottom: my + bottom * k,
                                 },
                             ))
                         })

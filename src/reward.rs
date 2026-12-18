@@ -123,6 +123,185 @@ pub fn prepare(img: &RgbImage, scale: f32) -> RgbImage {
     normalize(&left, scale)
 }
 
+/// Wycinek zrzutu z panelem, przeskalowany do 1440p.
+pub struct PanelView {
+    pub image: RgbImage,
+    /// Lewy górny róg wycinka na zrzucie (px zrzutu).
+    pub origin: (u32, u32),
+    /// Skala zrzutu względem 1440p: px obrazu `image` × `scale` = px zrzutu.
+    pub scale: f32,
+}
+
+impl PanelView {
+    /// Punkt obrazu `image` → punkt zrzutu.
+    pub fn to_capture(&self, x: usize, y: usize) -> (f32, f32) {
+        (
+            self.origin.0 as f32 + x as f32 * self.scale,
+            self.origin.1 as f32 + y as f32 * self.scale,
+        )
+    }
+}
+
+/// Odstęp kolejnych wierszy nagród przy 1440p (początek paska → początek następnego).
+const ROW_PITCH: f32 = 63.0;
+/// Prawa krawędź pergaminu wierszy w obrazie z [`prepare`] (px przy 1440p).
+const ROW_RIGHT: f32 = 723.0;
+
+/// Obrazy do odczytu: stały wycinek przy lewej krawędzi (pełny ekran) i, jeśli jest gdzie
+/// indziej albo w innej skali, panel znaleziony na zrzucie (gra w oknie, szeroki ekran).
+pub fn panel_views(img: &RgbImage, scale: f32) -> Vec<PanelView> {
+    let mut out = vec![PanelView {
+        image: prepare(img, scale),
+        origin: (0, 0),
+        scale,
+    }];
+    if let Some(v) = locate(img, scale) {
+        let same = v.origin.0 as f32 <= 40.0 * scale && (v.scale / scale - 1.0).abs() < 0.03;
+        if !same {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// Odczyt z [`panel_views`], z którego wyszło najwięcej rozpoznanych nagród (przy remisie
+/// pierwszy – stały wycinek, jak dotąd).
+pub fn read_best(
+    img: &RgbImage,
+    scale: f32,
+    alphabet: &Alphabet,
+    names: &[&str],
+) -> (PanelView, Vec<PanelLine>) {
+    let mut best: Option<(usize, PanelView, Vec<PanelLine>)> = None;
+    for view in panel_views(img, scale) {
+        let lines = read_panel(&view.image, alphabet);
+        let n = lines
+            .iter()
+            .filter(|l| {
+                resolve(&l.text, names.iter().copied())
+                    .is_some_and(|r| !matches!(r.name, RewardName::Unknown(_)))
+            })
+            .count();
+        if best.as_ref().is_none_or(|(b, ..)| n > *b) {
+            best = Some((n, view, lines));
+        }
+    }
+    let (_, view, lines) = best.expect("panel_views zawsze daje stały wycinek");
+    (view, lines)
+}
+
+/// Szuka panelu nagród w dowolnym miejscu zrzutu: kolumny z regularnymi jasnymi paskami
+/// pergaminu (stały odstęp, podobna wysokość). Skala z odstępu wierszy, a jeśli zgadza się
+/// z `scale` (±3%) – `scale` (np. po kalibracji).
+pub fn locate(img: &RgbImage, scale: f32) -> Option<PanelView> {
+    const WIN: usize = 120;
+    const STEP: usize = 8;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w <= WIN || h < 100 {
+        return None;
+    }
+    // jasny, ciepły pergamin; biel (strony WWW, okna) i szarości odpadają
+    let parchment: Vec<bool> = img
+        .pixels()
+        .map(|p| {
+            let [r, g, b] = p.0;
+            let gray = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+            (151..=235).contains(&gray) && r as i32 - b as i32 >= 10
+        })
+        .collect();
+    // sumy prefiksowe pikseli pergaminu w wierszach
+    let mut pre = vec![0u32; (w + 1) * h];
+    for y in 0..h {
+        for x in 0..w {
+            pre[y * (w + 1) + x + 1] = pre[y * (w + 1) + x] + parchment[y * w + x] as u32;
+        }
+    }
+    let mut best: Option<(Vec<(usize, usize)>, usize)> = None;
+    let mut bright = vec![false; h];
+    for x in (0..w - WIN).step_by(STEP) {
+        for (y, b) in bright.iter_mut().enumerate() {
+            let n = pre[y * (w + 1) + x + WIN] - pre[y * (w + 1) + x];
+            // jak w `strips`: 75. percentyl > 150
+            *b = n as usize * 4 > WIN;
+        }
+        let chain = row_chain(&runs(&bright, 20, 1));
+        // przy remisie najbardziej prawe okno – najbliżej prawej krawędzi wierszy
+        if chain.len() >= 2 && best.as_ref().is_none_or(|(c, _)| chain.len() >= c.len()) {
+            best = Some((chain, x));
+        }
+    }
+    let (chain, bx) = best?;
+    let pitch = (chain[chain.len() - 1].0 - chain[0].0) as f32 / (chain.len() - 1) as f32;
+    let est = pitch / ROW_PITCH;
+    let s = if (est / scale - 1.0).abs() < 0.03 {
+        scale
+    } else {
+        est
+    };
+    // prawa krawędź: pierwsze 3 kolumny z rzędu, w których pasek jest prawie cały ciemny
+    let rows: Vec<usize> = chain
+        .iter()
+        .flat_map(|&(a, b)| a + 3..b.saturating_sub(3))
+        .collect();
+    let dark = |x: usize| {
+        let n = rows.iter().filter(|&&y| parchment[y * w + x]).count();
+        n * 5 < rows.len()
+    };
+    let mut xr = w;
+    let mut x = bx + WIN / 2;
+    while x + 3 < w {
+        if (x..x + 3).all(dark) {
+            xr = x;
+            break;
+        }
+        x += 1;
+    }
+    let x0 = (xr as f32 - ROW_RIGHT * s).max(0.0) as u32;
+    let x1 = ((xr as f32 + (PANEL_WIDTH as f32 - ROW_RIGHT) * s) as u32).min(w as u32);
+    let y0 = (chain[0].0 as f32 - pitch).max(0.0) as u32;
+    let y1 = ((chain[chain.len() - 1].1 as f32 + pitch) as u32).min(h as u32);
+    let crop = imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image();
+    Some(PanelView {
+        image: normalize(&crop, s),
+        origin: (x0, y0),
+        scale: s,
+    })
+}
+
+/// Najdłuższy ciąg kolejnych pasków o podobnej wysokości i stałym odstępie (wiersze panelu).
+fn row_chain(r: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let fits = |a: (usize, usize), b: (usize, usize), pitch: Option<f32>| {
+        let (ha, hb) = ((a.1 - a.0) as f32, (b.1 - b.0) as f32);
+        let p = (b.0 - a.0) as f32;
+        (20.0..=100.0).contains(&ha)
+            && (hb / ha - 1.0).abs() < 0.2
+            && (1.1..=1.45).contains(&(p / ha))
+            && pitch.is_none_or(|p0| (p - p0).abs() <= 3f32.max(0.06 * p0))
+    };
+    let mut best: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < r.len() {
+        let mut chain = vec![r[i]];
+        let mut pitch = None;
+        while let Some(&next) = r.get(i + chain.len()) {
+            let last = chain[chain.len() - 1];
+            if !fits(last, next, pitch) {
+                break;
+            }
+            pitch.get_or_insert((next.0 - last.0) as f32);
+            chain.push(next);
+        }
+        i += chain.len().max(1);
+        if chain.len() > best.len() {
+            best = chain;
+        }
+    }
+    if best.len() < 2 {
+        best.clear();
+    }
+    best
+}
+
 /// Przeskalowanie zrzutu do 1440p. `scale` = jak dla template'ów (`scale_for`).
 pub fn normalize(img: &RgbImage, scale: f32) -> RgbImage {
     if (scale - 1.0).abs() < 0.01 {

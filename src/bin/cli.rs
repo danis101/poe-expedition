@@ -177,8 +177,14 @@ fn price(img: &image::RgbImage, monitor_height: u32, multiplier: f32) -> Result<
     let table = prices::load_cache().ok_or("brak zapisanych cen")?;
     let alphabet = reward::Alphabet::embedded();
     let t = Instant::now();
-    let img = reward::prepare(img, scale_for(monitor_height, multiplier));
-    let raws = reward::read_panel(&img, &alphabet);
+    let names: Vec<&str> = table.names().collect();
+    let (view, raws) = reward::read_best(
+        img,
+        scale_for(monitor_height, multiplier),
+        &alphabet,
+        &names,
+    );
+    eprintln!("panel od {:?}, skala {:.3}", view.origin, view.scale);
     println!(
         "liga {}, {} cen, {} wzorów liter, odczyt {:.0?}",
         table.league,
