@@ -392,8 +392,28 @@ fn strips(p: &Plane) -> Vec<(usize, usize)> {
             percentile(&mut row, 75.0) > 150.0
         })
         .collect();
+    // Długa nazwa trafia do osobnego paska pod ikonami, oddzielonego 1-pikselową kreską –
+    // za wysoki pasek (dwa sklejone) dzielimy na kawałki bez łączenia dziur.
+    let tight = runs(&bright, 24, 0);
     runs(&bright, 24, 1)
+        .into_iter()
+        .flat_map(|(a, b)| {
+            let parts: Vec<_> = tight
+                .iter()
+                .copied()
+                .filter(|&(c, d)| c >= a && d <= b)
+                .collect();
+            if b - a > MAX_STRIP && parts.len() >= 2 {
+                parts
+            } else {
+                vec![(a, b)]
+            }
+        })
+        .collect()
 }
+
+/// Najwyższy pojedynczy pasek (1440p); wyższy to dwa sklejone.
+const MAX_STRIP: usize = 70;
 
 /// Prawy koniec paska: idąc od środka w prawo, pierwsze 3 kolumny z rzędu ciemniejsze niż pergamin.
 fn right_limit(p: &Plane, y0: usize, y1: usize) -> usize {

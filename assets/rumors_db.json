@@ -1,10 +1,4 @@
 {
-    "Fallen Stars": {
-        "type": "map",
-        "score": 6,
-        "tier": "S+",
-        "desc": "Moor [Runestones]"
-    },
     "Cold as ice": {
         "type": "map",
         "score": 5,
@@ -61,20 +55,26 @@
     },
     "Wild, Roaming Free": {
         "type": "map",
-        "score": 2,
-        "tier": "C",
+        "score": 1,
+        "tier": "D",
         "desc": "Grazed Prairie [Azmeri Spirits]"
+    },
+    "Fallen Stars": {
+        "type": "unique",
+        "score": 6,
+        "tier": "S+",
+        "desc": "Moor [Runestones]"
     },
     "Reflective Waters": {
         "type": "unique",
-        "score": 3,
-        "tier": "B",
+        "score": 4,
+        "tier": "A",
         "desc": "Lake of Kalandra [Ring Bases]"
     },
     "All that Glitters": {
         "type": "unique",
-        "score": 3,
-        "tier": "B",
+        "score": 4,
+        "tier": "A",
         "desc": "Castaway [Gold]"
     },
     "Almost paradise": {

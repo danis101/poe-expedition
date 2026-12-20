@@ -105,14 +105,14 @@ mod tests {
     #[test]
     fn priority_multiplier_and_tier() {
         let db = Database::embedded();
-        // Fallen Stars 6 (map), Warm but risky 3 (map), Nothing to drink 4 (map)
+        // Cold as ice 5 (map), Warm but risky 3 (map), Nothing to drink 4 (map)
         let e = evaluate(
             &db,
-            ["Fallen Stars", "Warm but risky", "Nothing to drink"],
+            ["Cold as ice", "Warm but risky", "Nothing to drink"],
             Kind::Map,
         );
         assert_eq!(e.rumors.len(), 3);
-        assert!((e.total - 13.0 * 1.5).abs() < 1e-4);
+        assert!((e.total - 12.0 * 1.5).abs() < 1e-4);
         assert_eq!(e.tier, "B+"); // 3 rumory, średnia 6.5 – limit liczby rumorów
         let e = evaluate(
             &db,
