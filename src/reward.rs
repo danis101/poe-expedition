@@ -150,14 +150,21 @@ const ROW_RIGHT: f32 = 723.0;
 /// Obrazy do odczytu: stały wycinek przy lewej krawędzi (pełny ekran) i, jeśli jest gdzie
 /// indziej albo w innej skali, panel znaleziony na zrzucie (gra w oknie, szeroki ekran).
 pub fn panel_views(img: &RgbImage, scale: f32) -> Vec<PanelView> {
+    panel_views_logged(img, scale, &mut Vec::new())
+}
+
+/// Jak [`panel_views`], z opisem wyszukiwania panelu w `log` (tryb debug pricechecka).
+pub fn panel_views_logged(img: &RgbImage, scale: f32, log: &mut Vec<String>) -> Vec<PanelView> {
     let mut out = vec![PanelView {
         image: prepare(img, scale),
         origin: (0, 0),
         scale,
     }];
-    if let Some(v) = locate(img, scale) {
+    if let Some(v) = locate_logged(img, scale, log) {
         let same = v.origin.0 as f32 <= 40.0 * scale && (v.scale / scale - 1.0).abs() < 0.03;
-        if !same {
+        if same {
+            log.push("locate: panel w miejscu pełnego ekranu – tylko stały wycinek".into());
+        } else {
             out.push(v);
         }
     }
@@ -172,32 +179,57 @@ pub fn read_best(
     alphabet: &Alphabet,
     names: &[&str],
 ) -> (PanelView, Vec<PanelLine>) {
-    let mut best: Option<(usize, PanelView, Vec<PanelLine>)> = None;
-    for view in panel_views(img, scale) {
-        let lines = read_panel(&view.image, alphabet);
-        let n = lines
-            .iter()
-            .filter(|l| {
-                resolve(&l.text, names.iter().copied())
-                    .is_some_and(|r| !matches!(r.name, RewardName::Unknown(_)))
-            })
-            .count();
-        if best.as_ref().is_none_or(|(b, ..)| n > *b) {
-            best = Some((n, view, lines));
+    let mut all = read_all(panel_views(img, scale), alphabet, names);
+    let (view, lines, _) = all.swap_remove(best_of(&all));
+    (view, lines)
+}
+
+/// Odczyt każdego wycinka: (wycinek, wiersze, liczba rozpoznanych nagród).
+pub fn read_all(
+    views: Vec<PanelView>,
+    alphabet: &Alphabet,
+    names: &[&str],
+) -> Vec<(PanelView, Vec<PanelLine>, usize)> {
+    views
+        .into_iter()
+        .map(|view| {
+            let lines = read_panel(&view.image, alphabet);
+            let n = lines
+                .iter()
+                .filter(|l| {
+                    resolve(&l.text, names.iter().copied())
+                        .is_some_and(|r| !matches!(r.name, RewardName::Unknown(_)))
+                })
+                .count();
+            (view, lines, n)
+        })
+        .collect()
+}
+
+/// Indeks odczytu z największą liczbą rozpoznanych nagród (przy remisie wcześniejszy).
+pub fn best_of(all: &[(PanelView, Vec<PanelLine>, usize)]) -> usize {
+    let mut best = 0;
+    for (i, (_, _, n)) in all.iter().enumerate() {
+        if *n > all[best].2 {
+            best = i;
         }
     }
-    let (_, view, lines) = best.expect("panel_views zawsze daje stały wycinek");
-    (view, lines)
+    best
 }
 
 /// Szuka panelu nagród w dowolnym miejscu zrzutu: kolumny z regularnymi jasnymi paskami
 /// pergaminu (stały odstęp, podobna wysokość). Skala z odstępu wierszy, a jeśli zgadza się
 /// z `scale` (±3%) – `scale` (np. po kalibracji).
 pub fn locate(img: &RgbImage, scale: f32) -> Option<PanelView> {
+    locate_logged(img, scale, &mut Vec::new())
+}
+
+fn locate_logged(img: &RgbImage, scale: f32, log: &mut Vec<String>) -> Option<PanelView> {
     const WIN: usize = 120;
     const STEP: usize = 8;
     let (w, h) = (img.width() as usize, img.height() as usize);
     if w <= WIN || h < 100 {
+        log.push(format!("locate: obraz za mały ({w}x{h})"));
         return None;
     }
     // jasny, ciepły pergamin; biel (strony WWW, okna) i szarości odpadają
@@ -216,7 +248,13 @@ pub fn locate(img: &RgbImage, scale: f32) -> Option<PanelView> {
             pre[y * (w + 1) + x + 1] = pre[y * (w + 1) + x] + parchment[y * w + x] as u32;
         }
     }
+    log.push(format!(
+        "locate: zrzut {w}x{h}, skala z ustawień {scale:.3}, pikseli pergaminu {:.2}%",
+        parchment.iter().filter(|&&p| p).count() as f32 * 100.0 / (w * h) as f32
+    ));
     let mut best: Option<(Vec<(usize, usize)>, usize)> = None;
+    // kolumna z największą liczbą pasków o wysokości wiersza (do opisu, gdy brak panelu)
+    let mut most: (usize, usize, Vec<(usize, usize)>) = (0, 0, Vec::new());
     let mut bright = vec![false; h];
     for x in (0..w - WIN).step_by(STEP) {
         for (y, b) in bright.iter_mut().enumerate() {
@@ -224,13 +262,24 @@ pub fn locate(img: &RgbImage, scale: f32) -> Option<PanelView> {
             // jak w `strips`: 75. percentyl > 150
             *b = n as usize * 4 > WIN;
         }
-        let chain = row_chain(&runs(&bright, 20, 1));
+        let r = runs(&bright, 20, 1);
+        let plausible: Vec<_> = r.iter().copied().filter(|&(a, b)| b - a <= 100).collect();
+        if plausible.len() > most.0 {
+            most = (plausible.len(), x, plausible);
+        }
+        let chain = row_chain(&r);
         // przy remisie najbardziej prawe okno – najbliżej prawej krawędzi wierszy
         if chain.len() >= 2 && best.as_ref().is_none_or(|(c, _)| chain.len() >= c.len()) {
             best = Some((chain, x));
         }
     }
-    let (chain, bx) = best?;
+    let Some((chain, bx)) = best else {
+        log.push(format!(
+            "locate: brak ≥2 regularnych pasków; najwięcej pasków ({}) w kolumnie x={}: {:?}",
+            most.0, most.1, most.2
+        ));
+        return None;
+    };
     let pitch = (chain[chain.len() - 1].0 - chain[0].0) as f32 / (chain.len() - 1) as f32;
     let est = pitch / ROW_PITCH;
     let s = if (est / scale - 1.0).abs() < 0.03 {
@@ -260,6 +309,9 @@ pub fn locate(img: &RgbImage, scale: f32) -> Option<PanelView> {
     let x1 = ((xr as f32 + (PANEL_WIDTH as f32 - ROW_RIGHT) * s) as u32).min(w as u32);
     let y0 = (chain[0].0 as f32 - pitch).max(0.0) as u32;
     let y1 = ((chain[chain.len() - 1].1 as f32 + pitch) as u32).min(h as u32);
+    log.push(format!(
+        "locate: wiersze {chain:?} (okno x={bx}), odstęp {pitch:.1}, skala z odstępu {est:.3} → {s:.3}, prawa krawędź x={xr}, wycinek ({x0},{y0})–({x1},{y1})"
+    ));
     let crop = imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image();
     Some(PanelView {
         image: normalize(&crop, s),

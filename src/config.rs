@@ -56,6 +56,8 @@ pub struct Config {
     pub hotkey_price: String,
     /// Waluta cen w pricechecku.
     pub price_unit: PriceUnit,
+    /// Tryb debug pricechecka: każdy skan zapisuje zrzut, wycinki i log do folderu.
+    pub price_debug: bool,
     pub priority: Kind,
     /// Ręczna korekta skali template'ów (1.0 = brak), np. pod skalę UI w grze.
     pub scale_multiplier: f32,
@@ -75,6 +77,7 @@ impl Default for Config {
             hotkey_reset: DEFAULT_RESET_HOTKEY.into(),
             hotkey_price: "F8".into(),
             price_unit: PriceUnit::Chaos,
+            price_debug: false,
             priority: Kind::Map,
             scale_multiplier: 1.0,
             area: ScanArea::default(),
@@ -97,6 +100,11 @@ pub fn rumor_db_cache_path() -> Option<PathBuf> {
 /// Ostatni obraz przeczytany przez pricecheck (do zgłaszania błędów odczytu).
 pub fn price_debug_path() -> Option<PathBuf> {
     Some(config_dir()?.join("pricecheck_last.png"))
+}
+
+/// Folder z zapisami trybu debug pricechecka (podfolder na każdy skan).
+pub fn price_debug_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("pricecheck_debug"))
 }
 
 /// Ostatnio pobrane ceny z poe.ninja (pricecheck).

@@ -39,7 +39,7 @@ Use the tray icon to open the main window (rumour pool, settings, calibration) o
 
 The app can also price the rewards in the **Runeshape Combinations** panel.
 
-1. Open the Runeshape Combinations panel in game. It opens on the left side of the screen.
+1. Open the Runeshape Combinations panel in game. Fullscreen and windowed mode both work, also on ultrawide monitors.
 2. Press **F8**. The cursor can be anywhere.
 3. A small price tag appears next to each reward row: the price for the whole stack (for example `3x`), from [poe.ninja](https://poe.ninja/poe2/economy) for the current league.
 4. Move the mouse away, press F8 again or press the clear hotkey to hide the prices.
@@ -54,6 +54,8 @@ The app can also price the rewards in the **Runeshape Combinations** panel.
 - a screenshot of the panel,
 - the file `pricecheck_last.png` from the settings folder (see [Settings](#settings)). It is the exact image the tool read on your last F8 press,
 - your resolution and in-game UI scale.
+
+If the tool finds no rewards at all, turn on **Pricecheck debug** in the settings and press F8 with the panel open. Each scan then saves a folder with a screenshot of the whole monitor, the panel crops and a `log.txt` that shows where the tool looked for the panel. The **Open folder** button next to the setting opens it. Zip the newest `scan_…` folder and attach it to the issue. Check first that nothing private is visible on the screenshot.
 
 ## Features
 
@@ -85,6 +87,7 @@ Settings are stored in:
 |---|---|
 | Hotkeys | Scan (default `F11`), clear (default `F10` on Windows, where `F12` is reserved by the system; `F12` on Linux) and pricecheck (default `F8`) |
 | Price currency | Currency for pricecheck tags: chaos (default), exalted, divine or auto |
+| Pricecheck debug | Each F8 press saves a screenshot, the panel crops and a log to `pricecheck_debug` in the settings folder (the last 5 scans are kept) |
 | Priority | Which rumour type scores ×1.5 |
 | Scan area | Size and offset of the captured area around the cursor, in 1440p pixels (scaled automatically) |
 | Scale correction | Change it only if your in-game UI scale differs from default. `1.00` = automatic |

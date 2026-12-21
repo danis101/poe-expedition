@@ -68,6 +68,8 @@ enum Msg {
         cursor: Option<(i32, i32)>,
         monitor_rect: (i32, i32, u32, u32),
         monitor_height: u32,
+        /// Folder z zapisem trybu debug (gdy włączony).
+        debug_dir: Option<std::path::PathBuf>,
     },
     Rescored {
         multiplier: f32,
@@ -155,6 +157,8 @@ pub struct App {
     price_busy: bool,
     rewards: Option<Vec<(Reward, ScreenRow)>>,
     price_error: Option<String>,
+    /// Folder ostatniego zapisu trybu debug pricechecka.
+    price_debug_last: Option<std::path::PathBuf>,
     /// Świeżo pobrany `rumors_db.json` z repo.
     defaults_rx: Receiver<String>,
     main_open: bool,
@@ -253,6 +257,7 @@ impl App {
             price_busy: false,
             rewards: None,
             price_error: None,
+            price_debug_last: None,
             defaults_rx,
             overlay: Overlay {
                 visible: false,
@@ -344,7 +349,12 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         let (alphabet, cached) = (self.alphabet.clone(), self.prices.clone());
         let multiplier = self.cfg.scale_multiplier;
+        let debug = self.cfg.price_debug;
         std::thread::spawn(move || {
+            // tryb debug: folder na ten skan, zapis plików po wysłaniu wyniku
+            let dir = if debug { new_debug_dir() } else { None };
+            let mut files: Vec<(String, image::RgbImage)> = Vec::new();
+            let mut log = debug_header(multiplier);
             let msg = match test_price_image().unwrap_or_else(capture::capture_panel) {
                 Ok(c) => {
                     let t = Instant::now();
@@ -357,12 +367,62 @@ impl App {
                     // px zrzutu (fizyczne) → współrzędne ekranu
                     let k = c.monitor_rect.3 as f32 / c.monitor_height as f32;
                     let (mx, my) = (c.monitor_rect.0 as f32, c.monitor_rect.1 as f32);
-                    let (view, raws) = reward::read_best(
-                        &c.image,
-                        scale_for(c.monitor_height, multiplier),
-                        &alphabet,
-                        &names,
-                    );
+                    let scale = scale_for(c.monitor_height, multiplier);
+                    let mut steps = Vec::new();
+                    let views = reward::panel_views_logged(&c.image, scale, &mut steps);
+                    let mut all = reward::read_all(views, &alphabet, &names);
+                    let best = reward::best_of(&all);
+                    if debug {
+                        log += &format!(
+                            "monitor: rect {:?}, wysokość zrzutu {} px, zrzut {}x{}, kursor {:?}\n\
+                             skala z ustawień: {scale:.3}\n\
+                             ceny: {}\n\n",
+                            c.monitor_rect,
+                            c.monitor_height,
+                            c.image.width(),
+                            c.image.height(),
+                            c.cursor,
+                            match (&table, &error) {
+                                (Some(t), _) =>
+                                    format!("liga {}, {} pozycji", t.league, t.items.len()),
+                                (None, e) => format!("brak ({})", e.as_deref().unwrap_or("?")),
+                            }
+                        );
+                        for line in &steps {
+                            log += line;
+                            log += "\n";
+                        }
+                        for (i, (view, lines, n)) in all.iter().enumerate() {
+                            log += &format!(
+                                "\nwycinek {i} ({}): od {:?}, skala {:.3}, obraz {}x{}, wierszy {}, rozpoznanych {n}{}\n",
+                                if i == 0 { "stały, lewa krawędź" } else { "znaleziony panel" },
+                                view.origin,
+                                view.scale,
+                                view.image.width(),
+                                view.image.height(),
+                                lines.len(),
+                                if i == best { "  <- użyty" } else { "" }
+                            );
+                            for l in lines {
+                                let r = match reward::resolve(&l.text, names.iter().copied()) {
+                                    Some(r) => format!(
+                                        "{:?} x{:?} ({:.2})",
+                                        r.name, r.quantity, r.confidence
+                                    ),
+                                    None => "pominięty".into(),
+                                };
+                                log += &format!(
+                                    "  {:?}{} {:?} -> {r}\n",
+                                    l.rect,
+                                    if l.clipped { " ucięty" } else { "" },
+                                    l.text
+                                );
+                            }
+                            files.push((format!("crop{i}.png"), view.image.clone()));
+                        }
+                        log += &format!("\nczas: {:.0?}\n", t.elapsed());
+                    }
+                    let (view, raws, _) = all.swap_remove(best);
                     eprintln!(
                         "pricecheck: monitor {}px, panel od {:?} w skali {:.3}, wierszy {} w {:.0?}: {:?}",
                         c.monitor_height,
@@ -398,6 +458,9 @@ impl App {
                             ))
                         })
                         .collect();
+                    if debug {
+                        files.insert(0, ("screen.png".into(), c.image));
+                    }
                     Msg::Priced {
                         rewards,
                         table,
@@ -405,12 +468,22 @@ impl App {
                         cursor: c.cursor,
                         monitor_rect: c.monitor_rect,
                         monitor_height: c.monitor_height,
+                        debug_dir: dir.clone(),
                     }
                 }
-                Err(e) => Msg::ScanFailed(e.to_string()),
+                Err(e) => {
+                    log += &format!("błąd zrzutu ekranu: {e}\n");
+                    Msg::ScanFailed(match &dir {
+                        Some(d) => format!("{e} (debug: {})", d.display()),
+                        None => e.to_string(),
+                    })
+                }
             };
             let _ = tx.send(msg);
             ctx.request_repaint();
+            if let Some(dir) = dir {
+                write_debug(&dir, &log, &files);
+            }
         });
     }
 
@@ -479,8 +552,10 @@ impl App {
                     cursor,
                     monitor_rect,
                     monitor_height,
+                    debug_dir,
                 } => {
                     self.price_busy = false;
+                    self.price_debug_last = debug_dir;
                     if table.is_some() {
                         self.prices = table;
                     }
@@ -864,6 +939,13 @@ impl App {
             let h = (t.age_secs() / 3600).to_string();
             ui.label(
                 RichText::new(self.t(T::PriceStale).replace("{h}", &h))
+                    .small()
+                    .weak(),
+            );
+        }
+        if let Some(d) = &self.price_debug_last {
+            ui.label(
+                RichText::new(format!("{} {}", self.t(T::PriceDebugSaved), d.display()))
                     .small()
                     .weak(),
             );
@@ -1298,6 +1380,20 @@ impl App {
                             });
                         ui.end_row();
 
+                        ui.label(self.t(T::PriceDebug));
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .checkbox(&mut self.cfg.price_debug, "")
+                                .on_hover_text(self.t(T::PriceDebugHint))
+                                .changed();
+                            if let Some(dir) = crate::config::price_debug_dir() {
+                                if ui.button(self.t(T::OpenFolder)).clicked() {
+                                    open_folder(&dir);
+                                }
+                            }
+                        });
+                        ui.end_row();
+
                         ui.label(self.t(T::SimpleView));
                         changed |= ui.checkbox(&mut self.cfg.simple_view, "").changed();
                         ui.end_row();
@@ -1722,5 +1818,65 @@ pub fn native_options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport,
         ..Default::default()
+    }
+}
+
+/// Nowy folder trybu debug pricechecka; zostawia tylko kilka ostatnich (zrzuty są duże).
+fn new_debug_dir() -> Option<std::path::PathBuf> {
+    const KEEP: usize = 5;
+    let base = crate::config::price_debug_dir()?;
+    std::fs::create_dir_all(&base).ok()?;
+    let mut old: Vec<_> = std::fs::read_dir(&base)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("scan_"))
+        .map(|e| e.path())
+        .collect();
+    old.sort();
+    for p in old.iter().take((old.len() + 1).saturating_sub(KEEP)) {
+        let _ = std::fs::remove_dir_all(p);
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let dir = base.join(format!("scan_{secs}"));
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+fn debug_header(multiplier: f32) -> String {
+    format!(
+        "PoE Logbook Accumulator {} ({} {})\nkorekta skali: {multiplier:.3}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+fn write_debug(dir: &std::path::Path, log: &str, files: &[(String, image::RgbImage)]) {
+    let mut log = log.to_owned();
+    for (name, img) in files {
+        if let Err(e) = img.save(dir.join(name)) {
+            log += &format!("zapis {name}: {e}\n");
+        }
+    }
+    if let Err(e) = std::fs::write(dir.join("log.txt"), log) {
+        eprintln!("pricecheck debug: zapis logu w {}: {e}", dir.display());
+    }
+}
+
+/// Otwiera folder w menedżerze plików systemu.
+fn open_folder(p: &std::path::Path) {
+    let _ = std::fs::create_dir_all(p);
+    let cmd = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    if let Err(e) = std::process::Command::new(cmd).arg(p).spawn() {
+        eprintln!("{cmd} {}: {e}", p.display());
     }
 }
