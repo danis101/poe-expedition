@@ -45,7 +45,7 @@ pub const GENERIC: &[&str] = &[
     "Rare Unique Item",
 ];
 /// Wiersze, które pomijamy (jeszcze nieodkryte).
-pub const SKIP: &[&str] = &["Undiscovered"];
+pub const SKIP: &[&str] = &["Undiscovered", "Runeshape Combinations"];
 
 struct Glyph {
     /// Znak albo para sklejonych liter (np. „ry”, gdy ogonek „y” wchodzi pod „r”).
@@ -124,6 +124,7 @@ pub fn prepare(img: &RgbImage, scale: f32) -> RgbImage {
 }
 
 /// Wycinek zrzutu z panelem, przeskalowany do 1440p.
+#[derive(Clone)]
 pub struct PanelView {
     pub image: RgbImage,
     /// Lewy górny róg wycinka na zrzucie (px zrzutu).
@@ -190,10 +191,19 @@ pub fn read_all(
     alphabet: &Alphabet,
     names: &[&str],
 ) -> Vec<(PanelView, Vec<PanelLine>, usize)> {
+    read_all_with(views, names, |img| read_panel(img, alphabet))
+}
+
+/// Jak [`read_all`], z innym odczytem obrazu panelu (np. OCR).
+pub fn read_all_with(
+    views: Vec<PanelView>,
+    names: &[&str],
+    read: impl Fn(&RgbImage) -> Vec<PanelLine>,
+) -> Vec<(PanelView, Vec<PanelLine>, usize)> {
     views
         .into_iter()
         .map(|view| {
-            let lines = read_panel(&view.image, alphabet);
+            let lines = read(&view.image);
             let n = lines
                 .iter()
                 .filter(|l| {
@@ -898,6 +908,14 @@ fn has_word(raw: &str) -> bool {
         .any(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 4)
 }
 
+/// Słowa odczytu z co najmniej 4 literami (bez okruchów i cyfr).
+fn alpha_words(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 4)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn words_match(raw: &str, name: &str) -> bool {
     let raw: Vec<&str> = raw.split_whitespace().collect();
     name.split_whitespace()
@@ -926,7 +944,9 @@ pub fn resolve<'a>(raw: &str, items: impl IntoIterator<Item = &'a str>) -> Optio
     let (name, mut confidence, kind) = best;
     // każde dłuższe słowo nazwy musi mieć podobne słowo w odczycie – inaczej
     // „Uhtred's Saga” (brak na liście) dopasowałoby się do „Uhtred's Sidereus”
-    if !words_match(rest, name) {
+    // i odwrotnie: dłuższe słowo odczytu bez odpowiednika w nazwie („Verisium Pile” to nie
+    // „Verisium”)
+    if !words_match(rest, name) || !words_match(name, &alpha_words(rest)) {
         confidence = confidence.min(MIN_CONF - 0.01);
     }
     if kind == 2 && confidence >= MIN_CONF {

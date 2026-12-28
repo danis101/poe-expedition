@@ -75,6 +75,15 @@ enum Msg {
         multiplier: f32,
         scores: Vec<Detection>,
     },
+    /// Koniec pobierania modeli OCR.
+    OcrModels(Result<(), String>),
+}
+
+/// Stan pobierania modeli OCR.
+enum OcrDownload {
+    Idle,
+    Running,
+    Failed(String),
 }
 
 #[derive(PartialEq)]
@@ -155,6 +164,7 @@ pub struct App {
     alphabet: Arc<Alphabet>,
     prices: Option<Arc<PriceTable>>,
     price_busy: bool,
+    ocr_download: OcrDownload,
     rewards: Option<Vec<(Reward, ScreenRow)>>,
     price_error: Option<String>,
     /// Folder ostatniego zapisu trybu debug pricechecka.
@@ -255,6 +265,7 @@ impl App {
             alphabet: Arc::new(Alphabet::embedded()),
             prices: crate::prices::load_cache().map(Arc::new),
             price_busy: false,
+            ocr_download: OcrDownload::Idle,
             rewards: None,
             price_error: None,
             price_debug_last: None,
@@ -355,6 +366,16 @@ impl App {
         let (alphabet, cached) = (self.alphabet.clone(), self.prices.clone());
         let multiplier = self.cfg.scale_multiplier;
         let debug = self.cfg.price_debug;
+        // OCR tylko z kompletem modeli; brakuje ich – pobieramy, a ten skan idzie wzorami liter
+        let ocr_dir = if self.cfg.price_ocr {
+            let dir = crate::config::ocr_models_dir().filter(|d| crate::ocr::models_present(d));
+            if dir.is_none() {
+                self.start_ocr_download(&ctx);
+            }
+            dir
+        } else {
+            None
+        };
         std::thread::spawn(move || {
             if hide_first {
                 std::thread::sleep(OVERLAY_HIDE_WAIT);
@@ -378,7 +399,38 @@ impl App {
                     let scale = scale_for(c.monitor_height, multiplier);
                     let mut steps = Vec::new();
                     let views = reward::panel_views_logged(&c.image, scale, &mut steps);
-                    let mut all = reward::read_all(views, &alphabet, &names);
+                    if debug {
+                        for (i, v) in views.iter().enumerate() {
+                            files.push((format!("crop{i}.png"), v.image.clone()));
+                        }
+                    }
+                    // OCR (modele wczytywane na ten skan i zwalniane po nim): najpierw
+                    // znaleziony panel, stały wycinek tylko gdy tam nic. Wzory liter zawsze –
+                    // wygrywa odczyt z największą liczbą rozpoznanych nagród, przy remisie OCR.
+                    let mut all = Vec::new();
+                    let mut labels: Vec<(&str, usize)> = Vec::new();
+                    if let Some(dir) = &ocr_dir {
+                        match crate::ocr::Ocr::load(dir) {
+                            Ok(ocr) => {
+                                for (i, v) in views.iter().enumerate().rev() {
+                                    let r = reward::read_all_with(vec![v.clone()], &names, |img| {
+                                        ocr.read_panel(img, &names)
+                                    });
+                                    let found = r.iter().any(|(_, _, n)| *n > 0);
+                                    all.extend(r);
+                                    labels.push(("OCR", i));
+                                    if found {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(e) => steps.push(format!("OCR: {e}")),
+                        }
+                        crate::ocr::release_memory();
+                    }
+                    let n_ocr = all.len();
+                    labels.extend((0..views.len()).map(|i| ("wzory liter", i)));
+                    all.extend(reward::read_all(views, &alphabet, &names));
                     let best = reward::best_of(&all);
                     if debug {
                         log += &format!(
@@ -400,10 +452,12 @@ impl App {
                             log += line;
                             log += "\n";
                         }
-                        for (i, (view, lines, n)) in all.iter().enumerate() {
+                        for (i, ((view, lines, n), (engine, j))) in
+                            all.iter().zip(&labels).enumerate()
+                        {
                             log += &format!(
-                                "\nwycinek {i} ({}): od {:?}, skala {:.3}, obraz {}x{}, wierszy {}, rozpoznanych {n}{}\n",
-                                if i == 0 { "stały, lewa krawędź" } else { "znaleziony panel" },
+                                "\nwycinek {j} ({engine}, {}): od {:?}, skala {:.3}, obraz {}x{}, wierszy {}, rozpoznanych {n}{}\n",
+                                if *j == 0 { "stały, lewa krawędź" } else { "znaleziony panel" },
                                 view.origin,
                                 view.scale,
                                 view.image.width(),
@@ -426,13 +480,13 @@ impl App {
                                     l.text
                                 );
                             }
-                            files.push((format!("crop{i}.png"), view.image.clone()));
                         }
                         log += &format!("\nczas: {:.0?}\n", t.elapsed());
                     }
                     let (view, raws, _) = all.swap_remove(best);
                     eprintln!(
-                        "pricecheck: monitor {}px, panel od {:?} w skali {:.3}, wierszy {} w {:.0?}: {:?}",
+                        "pricecheck ({}): monitor {}px, panel od {:?} w skali {:.3}, wierszy {} w {:.0?}: {:?}",
+                        if best < n_ocr { "OCR" } else { "wzory liter" },
                         c.monitor_height,
                         view.origin,
                         view.scale,
@@ -492,6 +546,23 @@ impl App {
             if let Some(dir) = dir {
                 write_debug(&dir, &log, &files);
             }
+        });
+    }
+
+    /// Pobieranie modeli OCR w tle (jeśli jeszcze nie trwa).
+    fn start_ocr_download(&mut self, ctx: &egui::Context) {
+        if matches!(self.ocr_download, OcrDownload::Running) {
+            return;
+        }
+        let Some(dir) = crate::config::ocr_models_dir() else {
+            self.ocr_download = OcrDownload::Failed("brak katalogu konfiguracji".into());
+            return;
+        };
+        self.ocr_download = OcrDownload::Running;
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::OcrModels(update::download_ocr_models(&dir)));
+            ctx.request_repaint();
         });
     }
 
@@ -571,6 +642,12 @@ impl App {
                     self.show_overlay_at(cursor, monitor_rect, monitor_height);
                     self.overlay.inline = inline_rect(&rewards, monitor_height);
                     self.rewards = Some(rewards);
+                }
+                Msg::OcrModels(r) => {
+                    self.ocr_download = match r {
+                        Ok(()) => OcrDownload::Idle,
+                        Err(e) => OcrDownload::Failed(e),
+                    };
                 }
                 Msg::Rescored { multiplier, scores } => {
                     self.rescoring = false;
@@ -1386,6 +1463,46 @@ impl App {
                                         .changed();
                                 }
                             });
+                        ui.end_row();
+
+                        ui.label(self.t(T::PriceOcr));
+                        ui.horizontal(|ui| {
+                            let r = ui
+                                .checkbox(&mut self.cfg.price_ocr, "")
+                                .on_hover_text(self.t(T::PriceOcrHint));
+                            if r.changed() {
+                                changed = true;
+                                let missing = crate::config::ocr_models_dir()
+                                    .is_none_or(|d| !crate::ocr::models_present(&d));
+                                if self.cfg.price_ocr && missing {
+                                    self.start_ocr_download(ui.ctx());
+                                }
+                            }
+                            if self.cfg.price_ocr {
+                                match &self.ocr_download {
+                                    OcrDownload::Running => {
+                                        ui.spinner();
+                                        ui.label(self.t(T::OcrDownloading));
+                                    }
+                                    OcrDownload::Failed(e) => {
+                                        ui.colored_label(
+                                            ui.visuals().error_fg_color,
+                                            format!("{} {e}", self.t(T::OcrFailed)),
+                                        );
+                                        if ui.button("↻").clicked() {
+                                            self.start_ocr_download(ui.ctx());
+                                        }
+                                    }
+                                    OcrDownload::Idle => {
+                                        if crate::config::ocr_models_dir()
+                                            .is_some_and(|d| crate::ocr::models_present(&d))
+                                        {
+                                            ui.weak(self.t(T::OcrReady));
+                                        }
+                                    }
+                                }
+                            }
+                        });
                         ui.end_row();
 
                         ui.label(self.t(T::PriceDebug));

@@ -58,6 +58,8 @@ pub struct Config {
     pub price_unit: PriceUnit,
     /// Tryb debug pricechecka: każdy skan zapisuje zrzut, wycinki i log do folderu.
     pub price_debug: bool,
+    /// Pricecheck przez OCR (ocrs) zamiast wzorów liter; modele pobierane po włączeniu.
+    pub price_ocr: bool,
     pub priority: Kind,
     /// Ręczna korekta skali template'ów (1.0 = brak), np. pod skalę UI w grze.
     pub scale_multiplier: f32,
@@ -78,6 +80,7 @@ impl Default for Config {
             hotkey_price: "F8".into(),
             price_unit: PriceUnit::Chaos,
             price_debug: false,
+            price_ocr: false,
             priority: Kind::Map,
             scale_multiplier: 1.0,
             area: ScanArea::default(),
@@ -105,6 +108,11 @@ pub fn price_debug_path() -> Option<PathBuf> {
 /// Folder z zapisami trybu debug pricechecka (podfolder na każdy skan).
 pub fn price_debug_dir() -> Option<PathBuf> {
     Some(config_dir()?.join("pricecheck_debug"))
+}
+
+/// Modele OCR pricechecka.
+pub fn ocr_models_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("ocr"))
 }
 
 /// Ostatnio pobrane ceny z poe.ninja (pricecheck).

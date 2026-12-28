@@ -1,7 +1,7 @@
 //! Tymczasowe CLI szkieletu (GUI przyjdzie później):
 //!   poe-logbook scan <obraz.png> [--height H] [--multiplier M] [--priority map|unique|boss] [--all]
 //!   poe-logbook capture [--out zrzut.png] [--multiplier M] [--priority ...]
-//!   poe-logbook price <panel.png> [--height H] [--multiplier M]   (pricecheck, beta)
+//!   poe-logbook price <panel.png> [--height H] [--multiplier M] [--ocr <katalog modeli>]   (pricecheck, beta)
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -18,6 +18,7 @@ struct Args {
     priority: Kind,
     all: bool,
     out: Option<String>,
+    ocr: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -31,6 +32,7 @@ fn parse_args() -> Result<Args, String> {
         priority: Kind::Map,
         all: false,
         out: None,
+        ocr: None,
     };
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} wymaga wartości"));
@@ -56,6 +58,7 @@ fn parse_args() -> Result<Args, String> {
                 }
             }
             "--out" => a.out = Some(val("--out")?),
+            "--ocr" => a.ocr = Some(val("--ocr")?),
             "--all" => a.all = true,
             p if !p.starts_with("--") && a.path.is_none() => a.path = Some(p.to_owned()),
             o => return Err(format!("nieznany argument: {o}")),
@@ -161,7 +164,12 @@ fn run() -> Result<(), String> {
             let img = image::open(path)
                 .map_err(|e| format!("{path}: {e}"))?
                 .to_rgb8();
-            price(&img, a.height.unwrap_or(1440), a.multiplier)?;
+            price(
+                &img,
+                a.height.unwrap_or(1440),
+                a.multiplier,
+                a.ocr.as_deref(),
+            )?;
         }
         o => return Err(format!("nieznana komenda: {o}")),
     }
@@ -169,7 +177,12 @@ fn run() -> Result<(), String> {
 }
 
 /// Odczyt panelu nagród i ceny. Bez --height zakładamy wycinek z ekranu 1440p.
-fn price(img: &image::RgbImage, monitor_height: u32, multiplier: f32) -> Result<(), String> {
+fn price(
+    img: &image::RgbImage,
+    monitor_height: u32,
+    multiplier: f32,
+    ocr: Option<&str>,
+) -> Result<(), String> {
     use logbook::{prices, reward};
     #[cfg(feature = "gui")]
     let table = prices::current(None)?;
@@ -178,12 +191,22 @@ fn price(img: &image::RgbImage, monitor_height: u32, multiplier: f32) -> Result<
     let alphabet = reward::Alphabet::embedded();
     let t = Instant::now();
     let names: Vec<&str> = table.names().collect();
-    let (view, raws) = reward::read_best(
-        img,
-        scale_for(monitor_height, multiplier),
-        &alphabet,
-        &names,
-    );
+    let scale = scale_for(monitor_height, multiplier);
+    let (view, raws) = match ocr {
+        #[cfg(feature = "ocr")]
+        Some(dir) => {
+            let engine = logbook::ocr::Ocr::load(std::path::Path::new(dir))?;
+            eprintln!("OCR wczytany w {:.0?}", t.elapsed());
+            let mut all = reward::read_all_with(reward::panel_views(img, scale), &names, |i| {
+                engine.read_panel(i, &names)
+            });
+            let (v, l, _) = all.swap_remove(reward::best_of(&all));
+            (v, l)
+        }
+        #[cfg(not(feature = "ocr"))]
+        Some(_) => return Err("zbudowano bez OCR".into()),
+        None => reward::read_best(img, scale, &alphabet, &names),
+    };
     eprintln!("panel od {:?}, skala {:.3}", view.origin, view.scale);
     println!(
         "liga {}, {} cen, {} wzorów liter, odczyt {:.0?}",

@@ -49,12 +49,16 @@ pub const RUMOR_DB_URL: &str = concat!(
     "/main/assets/rumors_db.json"
 );
 
-pub(crate) fn get(url: &str, accept: &str) -> Result<String, String> {
+fn request(
+    url: &str,
+    accept: &str,
+    timeout: Duration,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
     // ring wystarcza do zapytań HTTPS (bez algorytmów post-kwantowych – tu bez znaczenia)
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
+        .timeout_global(Some(timeout))
         .build()
         .into();
     agent
@@ -65,10 +69,39 @@ pub(crate) fn get(url: &str, accept: &str) -> Result<String, String> {
         )
         .header("Accept", accept)
         .call()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn get(url: &str, accept: &str) -> Result<String, String> {
+    request(url, accept, Duration::from_secs(15))?
         .body_mut()
         .read_to_string()
         .map_err(|e| e.to_string())
+}
+
+/// Pobiera brakujące modele OCR do `dir` (najpierw do pliku `.part`, po sprawdzeniu
+/// rozmiaru – właściwa nazwa).
+pub fn download_ocr_models(dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (file, url, size) in crate::ocr::MODELS {
+        let path = dir.join(file);
+        if path.metadata().is_ok_and(|m| m.len() == size) {
+            continue;
+        }
+        let bytes = request(url, "application/octet-stream", Duration::from_secs(300))?
+            .body_mut()
+            .with_config()
+            .limit(size + 1024)
+            .read_to_vec()
+            .map_err(|e| format!("{file}: {e}"))?;
+        if bytes.len() as u64 != size {
+            return Err(format!("{file}: {} B zamiast {size} B", bytes.len()));
+        }
+        let part = dir.join(format!("{file}.part"));
+        std::fs::write(&part, &bytes).map_err(|e| format!("{}: {e}", part.display()))?;
+        std::fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Pobiera aktualną bazę domyślnych ocen z repo (surowy JSON, sprawdzany przy nakładaniu).

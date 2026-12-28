@@ -6,6 +6,8 @@ use logbook::{capture, gui, single};
 fn main() -> eframe::Result {
     // Musi być przed utworzeniem jakiegokolwiek okna.
     capture::init_dpi_awareness();
+    // Przed startem wątków: pamięć po OCR pricechecka wraca do systemu.
+    logbook::ocr::limit_malloc_arenas();
 
     // Linux: okna przez X11 (XWayland). Tylko tam overlay może sam ustawić swoją pozycję
     // i trzymać się nad grą – gra przez Protona i tak działa w XWayland.

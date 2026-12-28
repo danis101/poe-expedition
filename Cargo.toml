@@ -1,6 +1,6 @@
 [package]
 name = "poe-logbook-accumulator"
-version = "2.3.6"
+version = "2.4.0"
 edition = "2021"
 description = "Skaner rumorów z Expedition Logbooków (Path of Exile 2) – ocena logbooka na podstawie wykrytych rumorów"
 license = "Apache-2.0"
@@ -26,13 +26,17 @@ default = ["capture", "gui"]
 # Zrzut ekranu i pozycja kursora (zależności systemowe). Bez tej funkcji
 # biblioteka (baza, dopasowanie, ocena) kompiluje się i testuje bez nich.
 capture = ["dep:xcap"]
-gui = ["capture", "dep:eframe", "dep:global-hotkey", "dep:tray-icon", "dep:ksni", "dep:ureq", "dep:rustls"]
+# OCR nagród (pricecheck) – modele pobierane dopiero po włączeniu opcji
+ocr = ["dep:ocrs", "dep:rten"]
+gui = ["capture", "ocr", "dep:eframe", "dep:global-hotkey", "dep:tray-icon", "dep:ksni", "dep:ureq", "dep:rustls"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 xcap = { version = "0.10", optional = true }
+ocrs = { version = "0.14", optional = true }
+rten = { version = "0.28", optional = true, default-features = false, features = ["onnx_format"] }
 global-hotkey = { version = "0.11", optional = true }
 # Sprawdzanie nowych wydań na GitHubie
 ureq = { version = "3", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }

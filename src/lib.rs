@@ -6,6 +6,8 @@ pub mod db;
 pub mod eval;
 pub mod i18n;
 pub mod matcher;
+#[cfg(feature = "ocr")]
+pub mod ocr;
 pub mod prices;
 pub mod reward;
 

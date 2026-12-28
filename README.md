@@ -47,7 +47,8 @@ The app can also price the rewards in the **Runeshape Combinations** panel.
 - Prices are shown in **chaos** by default. You can switch to exalted, divine or auto in the settings.
 - Generic rewards such as `Unique Ring` have no price. A grey `?` means the row could not be matched to a known item. `Undiscovered` rows are skipped.
 - Prices are downloaded when you first press the hotkey and then refreshed every hour. The last copy is kept next to `config.json`, so the tool still works if poe.ninja is unreachable for a while.
-- The reward text is read with small templates of single letters cut from 1440p screenshots (`assets/glyphs`), not with OCR. Reading a panel takes about 20 ms.
+- By default the reward text is read with small templates of single letters cut from 1440p screenshots (`assets/glyphs`). Reading a panel takes about 20–50 ms.
+- **Pricecheck OCR** (optional, off by default) reads the rewards with [ocrs](https://github.com/robertknight/ocrs), a neural OCR written in Rust. It reads more rows correctly, especially on other resolutions, in windowed mode and with the large font of long names. When you turn it on, the app downloads the OCR models (about 12 MB) to the `ocr` folder next to `config.json`. The models are loaded only for each F8 scan and released after it: a scan takes about 0.2–0.3 s and briefly uses up to about 250 MB more RAM. With the option off, nothing is downloaded or loaded. The letter templates still run as a fallback, and the reading that recognises more rewards wins.
 
 **This is a beta and needs more testing**, especially on other resolutions, UI scales and on Windows. Reports are very welcome. If a price is wrong or missing, please [open an issue](https://github.com/danis101/poe-expedition/issues/new) and attach:
 
@@ -87,6 +88,7 @@ Settings are stored in:
 |---|---|
 | Hotkeys | Scan (default `F11`), clear (default `F10` on Windows, where `F12` is reserved by the system; `F12` on Linux) and pricecheck (default `F8`) |
 | Price currency | Currency for pricecheck tags: chaos (default), exalted, divine or auto |
+| Pricecheck OCR | Read rewards with OCR instead of letter templates. Downloads the models (~12 MB) when turned on |
 | Pricecheck debug | Each F8 press saves a screenshot, the panel crops and a log to `pricecheck_debug` in the settings folder (the last 5 scans are kept) |
 | Priority | Which rumour type scores ×1.5 |
 | Scan area | Size and offset of the captured area around the cursor, in 1440p pixels (scaled automatically) |
