@@ -346,11 +346,19 @@ impl App {
             return;
         }
         self.price_busy = true;
+        // własny overlay (ceny, komunikat) nie może trafić na zrzut – zasłania panel
+        let hide_first = self.overlay.visible;
+        self.overlay.visible = false;
+        self.overlay.notice_until = None;
+        ctx.request_repaint();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         let (alphabet, cached) = (self.alphabet.clone(), self.prices.clone());
         let multiplier = self.cfg.scale_multiplier;
         let debug = self.cfg.price_debug;
         std::thread::spawn(move || {
+            if hide_first {
+                std::thread::sleep(OVERLAY_HIDE_WAIT);
+            }
             // tryb debug: folder na ten skan, zapis plików po wysłaniu wyniku
             let dir = if debug { new_debug_dir() } else { None };
             let mut files: Vec<(String, image::RgbImage)> = Vec::new();
@@ -1709,6 +1717,9 @@ const TEST_MAIN_ENV: &str = "POE_LOGBOOK_TEST_MAIN";
 
 /// `POE_LOGBOOK_TEST_PRICE=panel.png [POE_LOGBOOK_TEST_HEIGHT=1440]` – pricecheck z pliku
 /// (wykonuje się raz od razu po starcie).
+/// Czas na schowanie overlaya przed zrzutem (kilka klatek okna).
+const OVERLAY_HIDE_WAIT: Duration = Duration::from_millis(150);
+
 const TEST_PRICE_ENV: &str = "POE_LOGBOOK_TEST_PRICE";
 
 fn test_price_image() -> Option<Result<capture::PanelCapture, capture::CaptureError>> {

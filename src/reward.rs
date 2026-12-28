@@ -500,7 +500,14 @@ pub struct Line {
     pub rect: (usize, usize, usize, usize),
     /// Pasek ucięty krawędzią panelu (przewinięta lista) – tekst może być niepełny.
     pub clipped: bool,
+    /// Pasek bez ikon (długa nazwa pod wierszem ikon).
+    text_only: bool,
+    /// Pionowy zakres paska w obrazie.
+    strip: (usize, usize),
 }
+
+/// Początek tekstu (po ramce ikony) bliżej lewej krawędzi = pasek bez ikon.
+const TEXT_ONLY_START: usize = 90;
 
 /// Pełny pasek ma ok. 44–52 px (1440p); niższy jest ucięty krawędzią panelu.
 const MIN_FULL_STRIP: usize = 36;
@@ -576,6 +583,8 @@ fn text_line(p: &Plane, y0: usize, y1: usize) -> Option<Line> {
     }
     let mut line = Line {
         clipped: false,
+        text_only: start < TEXT_ONLY_START,
+        strip: (y0, y1),
         w,
         h,
         mask,
@@ -692,6 +701,11 @@ fn best_char<'a>(seg: &[f32], w: usize, h: usize, alphabet: &'a Alphabet) -> (f3
 /// Odczyt wiersza. Podział na znaki z łączeniem kawałków: wybieramy podział o najwyższej sumie
 /// (podobieństwo × szerokość), sklejenie musi się wyraźnie opłacić.
 pub fn read_line(line: &Line, alphabet: &Alphabet) -> String {
+    read_line_scored(line, alphabet).0
+}
+
+/// [`read_line`] i średnie podobieństwo znaków (ważone szerokością) – do porównania odczytów.
+fn read_line_scored(line: &Line, alphabet: &Alphabet) -> (String, f32) {
     const MAX_MERGE: usize = 3;
     let segs = line.segments();
     let n = segs.len();
@@ -723,7 +737,26 @@ pub fn read_line(line: &Line, alphabet: &Alphabet) -> String {
             }
         }
     }
-    best[n].take().map(|(_, t)| t).unwrap_or_default()
+    let width: usize = segs.iter().map(|(a, b)| b - a).sum();
+    best[n]
+        .take()
+        .map(|(s, t)| (t, s / width.max(1) as f32))
+        .unwrap_or_default()
+}
+
+/// Długa nazwa w osobnym pasku bez ikon jest pisana większą czcionką (~1,16×).
+const BIG_FONT: f32 = 1.16;
+
+/// Odczyt paska bez ikon w skali dużej czcionki: pasek zmniejszony o [`BIG_FONT`].
+fn read_big_font(img: &RgbImage, line: &Line, alphabet: &Alphabet) -> Option<(String, f32)> {
+    let (s0, s1) = line.strip;
+    let y0 = s0.saturating_sub(6) as u32;
+    let y1 = ((s1 + 6) as u32).min(img.height());
+    let crop = imageops::crop_imm(img, 0, y0, img.width(), y1 - y0).to_image();
+    let small = normalize(&crop, BIG_FONT);
+    let lines = find_lines(&small);
+    let l = lines.iter().max_by_key(|l| l.w)?;
+    Some(read_line_scored(l, alphabet))
 }
 
 /// Odczytany wiersz i jego położenie (x0, y0, x1, y1) w obrazie z [`prepare`] (skala 1440p).
@@ -740,7 +773,20 @@ pub fn read_panel(img: &RgbImage, alphabet: &Alphabet) -> Vec<PanelLine> {
     std::thread::scope(|s| {
         let handles: Vec<_> = lines
             .iter()
-            .map(|l| s.spawn(move || read_line(l, alphabet)))
+            .map(|l| {
+                s.spawn(move || {
+                    let (text, sc) = read_line_scored(l, alphabet);
+                    // pasek bez ikon: może być duża czcionka – lepszy z dwóch odczytów
+                    match l
+                        .text_only
+                        .then(|| read_big_font(img, l, alphabet))
+                        .flatten()
+                    {
+                        Some((big, bs)) if bs > sc => big,
+                        _ => text,
+                    }
+                })
+            })
             .collect();
         handles
             .into_iter()
@@ -757,14 +803,20 @@ pub fn read_panel(img: &RgbImage, alphabet: &Alphabet) -> Vec<PanelLine> {
 /// „3x Regal Orb” → (Some(3), „Regal Orb”). Bez przedrostka – ilość 1 (np. „Unique Ring”).
 /// Nierozpoznana cyfra – `None` (lepiej pokazać „?x” niż zaniżyć cenę).
 pub fn split_quantity(raw: &str) -> (Option<u32>, &str) {
-    let mut t = raw.trim();
-    // okruch przed ilością („l 3x …”, „: 1x …”) – pomijamy
-    if let Some((junk, rest)) = t.split_once(' ') {
-        if junk.chars().count() == 1 && split_quantity_head(rest).is_some() {
-            t = rest.trim();
+    let t = raw.trim();
+    // okruchy przed ilością („l 3x …”, „: 1x …”, „ll l K l 1x …” – zdobienie pergaminu
+    // w pasku bez ikon) – krótkie kawałki pomijamy, jeśli za nimi jest ilość
+    let mut rest = t;
+    for _ in 0..8 {
+        if let Some(q) = split_quantity_head(rest) {
+            return q;
+        }
+        match rest.split_once(' ') {
+            Some((junk, r)) if junk.chars().count() <= 2 => rest = r.trim_start(),
+            _ => break,
         }
     }
-    split_quantity_head(t).unwrap_or((Some(1), t))
+    (Some(1), t)
 }
 
 fn split_quantity_head(t: &str) -> Option<(Option<u32>, &str)> {
